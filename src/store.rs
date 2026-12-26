@@ -50,12 +50,44 @@ pub fn load(root: &Path) -> Vec<Arc<FileFacts>> {
 }
 
 fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    #[cfg(unix)]
+    return open_with(path, libc::O_NOFOLLOW);
+    #[cfg(not(unix))]
+    open_with(path, 0)
+}
+
+/// Opens a file by a path without links in it. A folder on the way can become
+/// a link at any moment, so checking the path before or after is not enough.
+#[cfg(target_os = "macos")]
+fn open_inside(path: &Path, _: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_with(path, libc::O_NOFOLLOW_ANY)
+}
+
+#[cfg(target_os = "linux")]
+fn open_inside(path: &Path, root: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    use std::os::fd::AsRawFd;
+    let (file, meta) = open_regular(path)?;
+    // Where the opened file really is. Without /proc, `is_inside` has to do.
+    let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    if real.is_ok_and(|real| !real.starts_with(root)) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    Ok((file, meta))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn open_inside(path: &Path, _: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_regular(path)
+}
+
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn open_with(path: &Path, flags: i32) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
     let mut options = std::fs::File::options();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options.custom_flags(flags | libc::O_NONBLOCK);
     }
     let file = options.open(path)?;
     let meta = file.metadata()?;
@@ -374,7 +406,7 @@ fn read_bytes(path: &Path, root: &Path) -> std::io::Result<Option<Contents>> {
     if !std::fs::symlink_metadata(path)?.is_file() {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    let (file, meta) = open_regular(path)?;
+    let (file, meta) = open_inside(path, root)?;
     let stamp = stamp_of(&meta);
     if !is_inside(path, root, stamp.inode) {
         return Err(std::io::ErrorKind::PermissionDenied.into());

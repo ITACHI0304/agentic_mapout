@@ -3,16 +3,22 @@
 
 mod common;
 
-use common::{Project, project};
+#[cfg(unix)]
+use common::Project;
+use common::project;
 use mapout::{Engine, FindOptions, RefreshStats};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(unix)]
+use std::time::Instant;
+use std::time::{Duration, SystemTime};
 
 const BIN: &str = env!("CARGO_BIN_EXE_mapout");
 /// Longer than the time in which a file's metadata is not relied on.
+#[cfg(unix)]
 const SETTLED: Duration = Duration::from_millis(2200);
 
 fn names(engine: &Engine) -> Vec<String> {
