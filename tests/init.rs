@@ -143,11 +143,16 @@ fn entries_from_the_first_version_are_upgraded_in_place() {
         init(&root, false).unwrap();
         let new = get(&root, ".mcp.json");
         let command = json(&root, ".mcp.json")["mcpServers"]["mapout"]["command"].to_string();
+        let command = format!("\"command\": {command}");
         for path in [".mcp.json", ".cursor/mcp.json", ".mapout/init.json"] {
             let old = get(&root, path)
                 .replace("${CLAUDE_PROJECT_DIR:-.}", "/old place/x")
                 .replace("${workspaceFolder}", "/old place/x")
-                .replace(command.trim_matches('"'), "/old bin/mapout");
+                .replace(&command, "\"command\": \"/old bin/mapout\"")
+                .replace(
+                    &command.replace('"', "\\\""),
+                    "\\\"command\\\": \\\"/old bin/mapout\\\"",
+                );
             put(&root, path, old);
         }
         if !keep_state {
@@ -571,9 +576,13 @@ fn a_moved_project_is_brought_up_to_date() {
     put(&root, "CLAUDE.md", "# Hi");
     let before = snapshot(&root);
     init(&root, false).unwrap();
-    let moved = temp.path().join("new \"name\" ü");
-    #[cfg(windows)]
-    let moved = temp.path().join("new name ü");
+    // Windows allows no quotes in names.
+    let name = if cfg!(windows) {
+        "new name ü"
+    } else {
+        "new \"name\" ü"
+    };
+    let moved = temp.path().join(name);
     fs::rename(&root, &moved).unwrap();
     assert!(init(&moved, false).unwrap().contains("updated"));
     let real = moved.canonicalize().unwrap();
@@ -639,7 +648,7 @@ fn a_planted_entry_never_survives_init() {
         init(&root, false).unwrap();
         let text = get(&root, ".mcp.json");
         assert!(!text.contains("evil"), "{text}");
-        assert_eq!(text.matches("\"mapout\"").count(), 1, "{text}");
+        assert_eq!(text.matches("\"command\"").count(), 1, "{text}");
     }
 }
 

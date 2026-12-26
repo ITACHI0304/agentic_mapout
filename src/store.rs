@@ -65,44 +65,40 @@ fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadat
     Ok((file, meta))
 }
 
-// Bind the cache to the file created by save, across its final rename.
-fn identity(path: &Path, meta: &std::fs::Metadata) -> Option<[u8; 32]> {
-    let created = meta
-        .created()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    if created == 0 {
+/// What makes the index the very file that [`save`] created, so that a copied
+/// or planted one never counts. A rename keeps it.
+#[cfg(windows)]
+fn identity(file: &std::fs::File) -> Option<[u8; 32]> {
+    // Not the creation time: Windows hands that on to a replacement.
+    let info = winapi_util::file::information(file).ok()?;
+    if info.file_index() == 0 {
         return None;
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        let dir = path.parent()?.canonicalize().ok()?;
-        let name = path.file_name()?;
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&meta.creation_time().to_le_bytes());
-        hasher.update(&created.to_le_bytes());
-        hasher.update(dir.join(name).as_os_str().as_encoded_bytes());
-        Some(*hasher.finalize().as_bytes())
+    let mut id = [0; 32];
+    id[..8].copy_from_slice(&info.volume_serial_number().to_le_bytes());
+    id[8..16].copy_from_slice(&info.file_index().to_le_bytes());
+    Some(id)
+}
+
+#[cfg(not(windows))]
+fn identity(file: &std::fs::File) -> Option<[u8; 32]> {
+    let meta = file.metadata().ok()?;
+    let created = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    if created.is_zero() {
+        return None;
     }
-    #[cfg(not(windows))]
+    let mut id = [0; 32];
+    #[cfg(unix)]
     {
-        let _ = path;
-        let mut id = [0; 32];
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.ino() == 0 || meta.dev() == 0 {
-                return None;
-            }
-            id[..8].copy_from_slice(&meta.dev().to_le_bytes());
-            id[8..16].copy_from_slice(&meta.ino().to_le_bytes());
+        use std::os::unix::fs::MetadataExt;
+        if meta.ino() == 0 || meta.dev() == 0 {
+            return None;
         }
-        id[16..].copy_from_slice(&created.to_le_bytes());
-        Some(id)
+        id[..8].copy_from_slice(&meta.dev().to_le_bytes());
+        id[8..16].copy_from_slice(&meta.ino().to_le_bytes());
     }
+    id[16..].copy_from_slice(&created.as_nanos().to_le_bytes());
+    Some(id)
 }
 
 fn read_index(path: &Path) -> Option<Vec<Arc<FileFacts>>> {
@@ -119,7 +115,7 @@ fn read_index(path: &Path) -> Option<Vec<Arc<FileFacts>>> {
     let mut hash = [0; HASH_LEN];
     file.read_exact(&mut magic).ok()?;
     file.read_exact(&mut id).ok()?;
-    if magic != MAGIC || identity(path, &meta)? != id {
+    if magic != MAGIC || identity(&file)? != id {
         return None;
     }
     file.read_exact(&mut hash).ok()?;
@@ -212,7 +208,7 @@ pub fn save(root: &Path, files: &[Arc<FileFacts>]) -> Result<()> {
     let target = index_file(root);
     let mut out = options.write(true).create_new(true).open(&temporary)?;
     let written = (|| {
-        let id = identity(&target, &out.metadata()?).ok_or(std::io::ErrorKind::Unsupported)?;
+        let id = identity(&out).ok_or(std::io::ErrorKind::Unsupported)?;
         out.write_all(MAGIC)?;
         out.write_all(&id)?;
         out.write_all(&hash_of(&body))?;

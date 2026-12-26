@@ -65,7 +65,7 @@ Django, about 7,000 files:
 
 On Click the server stays at 46 MB from call 250 to call 1,000.
 
-Every question checks the files first. The freshness test passes: a file changes to other text of the same size, gets its old time stamp back, and is asked about at once; then it is deleted and asked about again.
+Every question checks the files first. The freshness test passes: a file changes to other text of the same size, gets its old time stamp back, and is asked about at once; then it is deleted and asked about again. On Windows, such a disguised change can be missed once the file has been unchanged for a while, because Windows does not report it; ordinary edits are always seen.
 
 ## Repeat it
 

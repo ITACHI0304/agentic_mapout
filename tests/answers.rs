@@ -320,6 +320,8 @@ fn impact_compares_with_where_the_branch_began() {
     assert!(!p.root().join("stolen").exists());
 }
 
+// Windows allows no such names.
+#[cfg(unix)]
 #[test]
 fn impact_works_before_the_first_commit_and_with_odd_paths() {
     let p = project("=== src/a b.py\ndef one(): ...\n");

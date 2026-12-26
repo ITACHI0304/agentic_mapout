@@ -90,6 +90,8 @@ fn edits_of_the_same_size_with_the_old_time_are_noticed_at_once() {
     }
 }
 
+// Windows does not tell when a file changed if its time was put back.
+#[cfg(unix)]
 #[test]
 fn settled_files_are_reused_until_they_are_edited() {
     let p = project("=== a.py\ndef aaa(): pass\n=== b.py\ndef other(): pass\n");
