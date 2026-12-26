@@ -1,0 +1,320 @@
+//! Lists the files of a project that are worth reading.
+
+use crate::facts::{Lang, Stamp};
+use crate::lang::language_of;
+use crate::secrets::{is_blocked_path, is_env_file};
+use anyhow::{Context, Result};
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::{DirEntry, WalkBuilder, WalkState};
+use rustc_hash::FxHashMap;
+use std::fs::Metadata;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+
+/// Installed or built by tools, and so not part of the project's own code.
+const SKIPPED_DIRS: &[&str] = &[
+    "node_modules",
+    "bower_components",
+    "__pycache__",
+    "site-packages",
+    ".git",
+    ".hg",
+    ".svn",
+    ".mapout",
+    ".venv",
+    ".tox",
+    ".nox",
+    ".cache",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".yarn",
+    ".pnpm-store",
+    ".gradle",
+    ".terraform",
+    ".claude",
+    ".codex",
+    ".cursor",
+    ".gemini",
+    ".agents",
+];
+
+pub struct Entry {
+    /// Relative to the root, with forward slashes.
+    pub path: String,
+    pub file: PathBuf,
+    pub lang: Lang,
+    pub stamp: Stamp,
+}
+
+#[derive(Default)]
+pub struct Listing {
+    pub root: PathBuf,
+    pub files: Vec<Entry>,
+    /// Container files, which are read only when asked about.
+    pub containers: Vec<String>,
+    /// Files of environment variables, of which only the names are read.
+    pub env_files: Vec<String>,
+    /// Directories that hold at least one listed file.
+    pub dirs: Vec<PathBuf>,
+}
+
+fn is_foreign(entry: &DirEntry) -> bool {
+    if !entry.file_type().is_some_and(|t| t.is_dir()) || entry.depth() == 0 {
+        return false;
+    }
+    let path = entry.path();
+    entry
+        .file_name()
+        .to_str()
+        .is_some_and(|n| SKIPPED_DIRS.contains(&n))
+        || path.join("pyvenv.cfg").exists()
+        || path.join("CACHEDIR.TAG").exists()
+        || (entry.file_name() == "vendor" && path.join("modules.txt").exists())
+}
+
+pub fn is_container_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let yaml = lower.ends_with(".yml") || lower.ends_with(".yaml");
+    lower == "dockerfile"
+        || (lower.starts_with("application") && (yaml || lower.ends_with(".properties")))
+        || lower == "containerfile"
+        || lower.starts_with("dockerfile.")
+        || lower.ends_with(".dockerfile")
+        || yaml
+}
+
+/// Path relative to `root` in the form used everywhere else, or `None` when it
+/// cannot be written as text.
+fn relative(root: &Path, file: &Path) -> Option<String> {
+    let rel = file.strip_prefix(root).ok()?;
+    let parts: Option<Vec<&str>> = rel.iter().map(|p| p.to_str()).collect();
+    Some(parts?.join("/"))
+}
+
+type Rules = Arc<[Option<Gitignore>; 3]>;
+
+const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+fn build_gitignore(dir: &Path, text: &str, case_insensitive: bool) -> Option<Gitignore> {
+    let mut builder = GitignoreBuilder::new(dir);
+    let _ = builder.case_insensitive(case_insensitive);
+    for line in text.lines().take(10_000) {
+        if line.len() <= 4096 {
+            let _ = builder.add_line(None, line);
+        }
+    }
+    builder.build().ok()
+}
+
+fn read_exclude(gitdir: &Path) -> Option<String> {
+    if !gitdir.symlink_metadata().is_ok_and(|m| m.is_dir())
+        || !gitdir
+            .join("info")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+    {
+        return None;
+    }
+    crate::store::read_regular_text(&gitdir.join("info/exclude")).ok()
+}
+
+fn exclude_text(root: &Path, dir: &Path) -> Option<String> {
+    let dot_git = dir.join(".git");
+    let meta = dot_git.symlink_metadata().ok()?;
+    if meta.is_dir() {
+        if !dot_git
+            .join("info")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+        {
+            return None;
+        }
+        let path = dot_git.join("info/exclude");
+        let relative = path.strip_prefix(root).ok()?.to_str()?;
+        return crate::store::read_text(root, relative).ok();
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let relative = dot_git.strip_prefix(root).ok()?.to_str()?;
+    let text = crate::store::read_text(root, relative).ok()?;
+    let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    if target.is_empty() || target.contains('\0') {
+        return None;
+    }
+    let gitdir = dir.join(target);
+    read_exclude(&gitdir).or_else(|| {
+        let common = crate::store::read_regular_text(&gitdir.join("commondir")).ok()?;
+        let common = common.lines().next()?.trim();
+        if common.is_empty() || common.contains('\0') {
+            return None;
+        }
+        read_exclude(&gitdir.join(common))
+    })
+}
+
+/// The walker's automatic ignore reader follows links, opens pipes and
+/// searches above the root. Compile the same rules from bounded local reads.
+fn ignore_rules(root: &Path, dir: &Path, case_insensitive: bool) -> [Option<Gitignore>; 3] {
+    [".ignore", ".gitignore", ".git/info/exclude"].map(|name| {
+        let text = if name == ".git/info/exclude" {
+            exclude_text(root, dir)?
+        } else {
+            let path = dir.join(name);
+            let relative = path.strip_prefix(root).ok()?.to_str()?;
+            crate::store::read_text(root, relative).ok()?
+        };
+        build_gitignore(dir, &text, case_insensitive)
+    })
+}
+
+fn rules_for(
+    cache: &RwLock<FxHashMap<PathBuf, Rules>>,
+    base: &Path,
+    dir: &Path,
+    case_insensitive: bool,
+) -> Rules {
+    {
+        let guard = cache.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(level) = guard.get(dir) {
+            return level.clone();
+        }
+    }
+    let built = Arc::new(ignore_rules(base, dir, case_insensitive));
+    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+    guard.entry(dir.to_owned()).or_insert(built).clone()
+}
+
+pub fn list(root: &Path) -> Result<Listing> {
+    std::fs::read_dir(root).with_context(|| format!("cannot read {}", root.display()))?;
+    let found = Mutex::new(Listing {
+        root: root.to_path_buf(),
+        ..Listing::default()
+    });
+    let base = root.to_path_buf();
+    let rules = RwLock::new(FxHashMap::default());
+    WalkBuilder::new(root)
+        .standard_filters(false)
+        .follow_links(false)
+        .hidden(false)
+        .filter_entry(move |e| {
+            if is_foreign(e) {
+                return false;
+            }
+            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
+            let mut keep = true;
+            for dir in e.path().ancestors().skip(1).take(e.depth()) {
+                let level = rules_for(&rules, &base, dir, CASE_INSENSITIVE);
+                if let Some(matched) = level.iter().flatten().find_map(|m| {
+                    let result = m.matched(e.path(), is_dir);
+                    (!result.is_none()).then(|| result.is_whitelist())
+                }) {
+                    keep = matched;
+                    break;
+                }
+            }
+            keep
+        })
+        .build_parallel()
+        .run(|| {
+            Box::new(|entry| {
+                if let Ok(entry) = entry {
+                    visit(root, &entry, &found);
+                }
+                WalkState::Continue
+            })
+        });
+    let mut listing = found.into_inner().unwrap_or_else(|e| e.into_inner());
+    listing.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    listing.containers.sort_unstable();
+    listing.env_files.sort_unstable();
+    listing.dirs.sort_unstable();
+    Ok(listing)
+}
+
+fn visit(root: &Path, entry: &DirEntry, found: &Mutex<Listing>) {
+    let push = |add: &dyn Fn(&mut Listing)| match found.lock() {
+        Ok(mut listing) => add(&mut listing),
+        Err(poisoned) => add(&mut poisoned.into_inner()),
+    };
+    let Some(kind) = entry.file_type() else {
+        return;
+    };
+    if kind.is_dir() {
+        return push(&|l| l.dirs.push(entry.path().to_path_buf()));
+    }
+    // Links are left alone: they may lead out of the project.
+    if !kind.is_file() {
+        return;
+    }
+    let Some(path) = relative(root, entry.path()) else {
+        return;
+    };
+    if is_env_file(&entry.file_name().to_string_lossy()) {
+        return push(&|l| l.env_files.push(path.clone()));
+    }
+    if is_blocked_path(Path::new(&path)) {
+        return;
+    }
+    if is_container_file(&entry.file_name().to_string_lossy()) {
+        return push(&|l| l.containers.push(path.clone()));
+    }
+    let Some(lang) = language_of(&path) else {
+        return;
+    };
+    let Ok(meta) = entry.metadata() else {
+        return;
+    };
+    let stamp = stamp_of(&meta);
+    push(&|l| {
+        l.files.push(Entry {
+            path: path.clone(),
+            file: entry.path().to_path_buf(),
+            lang,
+            stamp,
+        });
+    });
+}
+
+#[cfg(unix)]
+pub fn stamp_of(meta: &Metadata) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    let nanos = |s: i64, ns: i64| s.saturating_mul(1_000_000_000).saturating_add(ns);
+    Stamp {
+        size: meta.len(),
+        mtime: nanos(meta.mtime(), meta.mtime_nsec()),
+        ctime: nanos(meta.ctime(), meta.ctime_nsec()),
+        inode: meta.ino(),
+    }
+}
+
+#[cfg(not(unix))]
+pub fn stamp_of(meta: &Metadata) -> Stamp {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos() as i64);
+    Stamp {
+        size: meta.len(),
+        mtime,
+        ctime: mtime,
+        inode: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_insensitive_ignore_rules() {
+        let dir = Path::new("repo");
+        let insensitive = build_gitignore(dir, "Build/\n", true).expect("rules");
+        let sensitive = build_gitignore(dir, "Build/\n", false).expect("rules");
+        assert!(insensitive.matched(dir.join("build"), true).is_ignore());
+        assert!(sensitive.matched(dir.join("build"), true).is_none());
+    }
+}

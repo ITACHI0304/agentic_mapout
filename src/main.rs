@@ -1,0 +1,176 @@
+use anyhow::{Context, Result, bail};
+use clap::{Args, Parser, Subcommand};
+use mapout::render::emit;
+use mapout::{Engine, FindOptions, init};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// Small, current answers about a repository, for coding agents.
+#[derive(Parser)]
+#[command(version, arg_required_else_help = true)]
+struct Cli {
+    /// Project folder [default: nearest folder up with .mapout or .git]
+    #[arg(long, global = true, value_name = "DIR")]
+    root: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args)]
+struct Limit {
+    /// Most tokens to print
+    #[arg(long, value_name = "TOKENS")]
+    limit: Option<usize>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Most important files and symbols, or an outline of one file
+    Map {
+        path: Option<String>,
+        #[command(flatten)]
+        limit: Limit,
+    },
+    /// Where a symbol is defined and used
+    Find {
+        /// Name, Class.method or path:line; several share the limit
+        #[arg(required = true, value_name = "NAME")]
+        names: Vec<String>,
+        /// Print the source too
+        #[arg(long)]
+        body: bool,
+        /// List uses that only match by name
+        #[arg(long)]
+        guesses: bool,
+        /// Print every use as JSON, whatever the limit
+        #[arg(long)]
+        json: bool,
+        #[command(flatten)]
+        limit: Limit,
+    },
+    /// What a change reaches: callers and tests
+    Impact {
+        /// A symbol; without it, whatever git says has changed
+        name: Option<String>,
+        /// Compare with where this branch left REF
+        #[arg(long, value_name = "REF", conflicts_with = "name")]
+        base: Option<String>,
+        #[command(flatten)]
+        limit: Limit,
+    },
+    /// Ports, routes and environment variable names
+    Surface {
+        #[command(flatten)]
+        limit: Limit,
+    },
+    /// Serve the same answers over MCP on stdin and stdout
+    Mcp,
+    /// Set up the agents used in this project
+    Init {
+        /// Only show what would change
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Undo init and delete the index
+    Remove {
+        /// Only show what would change
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    // The usual message can quote source text, so only the place is printed.
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map(ToString::to_string).unwrap_or_default();
+        eprintln!("mapout failed at {place}; please report this");
+    }));
+    match run(Cli::parse()) {
+        Ok(text) => match std::io::stdout().write_all(emit(&text).as_bytes()) {
+            // The reader may stop early, as `head` does.
+            Err(e) if e.kind() != ErrorKind::BrokenPipe => ExitCode::FAILURE,
+            _ => ExitCode::SUCCESS,
+        },
+        Err(error) => {
+            eprintln!("{}", emit(&format!("{error:#}")));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<String> {
+    let is_mcp = matches!(cli.command, Command::Mcp);
+    let root = cli.root.filter(|r| !is_mcp || r != Path::new("."));
+    let root = match (root, client_root().filter(|_| is_mcp)) {
+        (Some(root), _) => root,
+        // A session can start in a subfolder.
+        (None, Some(dir)) => discover(&dir),
+        (None, None) => discover(&std::env::current_dir().context("no current folder")?),
+    };
+    match cli.command {
+        Command::Init { dry_run } => return init::init(&root, dry_run),
+        Command::Remove { dry_run } => return init::remove(&root, dry_run),
+        _ => check_root(&root)?,
+    }
+    let mut engine = Engine::open(&root)?;
+    match cli.command {
+        Command::Map { path, limit } => {
+            engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))
+        }
+        Command::Find {
+            names, json: true, ..
+        } => Ok(engine.find_json(&names)?.to_string() + "\n"),
+        Command::Find {
+            names,
+            body,
+            guesses,
+            limit,
+            ..
+        } => {
+            let limit = limit.limit.unwrap_or(FindOptions::default_limit(body));
+            let options = FindOptions {
+                body,
+                guesses,
+                limit,
+            };
+            engine.find_all(&names, options)
+        }
+        Command::Impact { name, base, limit } => {
+            let limit = limit.limit.unwrap_or(mapout::IMPACT_LIMIT);
+            engine.impact(name.as_deref(), base.as_deref(), limit)
+        }
+        Command::Surface { limit } => engine.surface(limit.limit.unwrap_or(mapout::SURFACE_LIMIT)),
+        Command::Mcp | Command::Init { .. } | Command::Remove { .. } => {
+            engine.serve()?;
+            Ok(String::new())
+        }
+    }
+}
+
+/// The project as Claude Code names it, which may start servers elsewhere.
+fn client_root() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("CLAUDE_PROJECT_DIR")?);
+    dir.is_dir().then_some(dir)
+}
+
+/// The nearest folder that is a project, or the current one.
+fn discover(from: &Path) -> PathBuf {
+    let is_project = |dir: &&Path| dir.join(".mapout").is_dir() || dir.join(".git").exists();
+    from.ancestors().find(is_project).unwrap_or(from).into()
+}
+
+/// Indexing a whole disk or home folder is never what was meant.
+fn check_root(root: &Path) -> Result<()> {
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("no such folder: {}", root.display()))?;
+    let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
+    if root.parent().is_none() || Some(&root) == home.as_ref() {
+        bail!(
+            "{} is not a project; run mapout inside one or pass --root",
+            root.display()
+        );
+    }
+    Ok(())
+}

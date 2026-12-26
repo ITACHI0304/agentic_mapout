@@ -20,7 +20,7 @@ def run(cmd, cwd):
 def answers(a):
     picked = json.loads(Path(a.truth).read_text())
     m, c = a.mapout, a.codegraph
-    asks = {"rg -nw": (a.repo, lambda s: ["rg", "-nw", "--no-heading", s["name"], "."])}
+    asks = {"git grep -nw": (a.repo, lambda s: ["git", "grep", "-nw", s["name"]])}
     asks["mapout find"] = (a.repo, lambda s: [m, "find", f"{s['path']}:{s['line']}"])
     asks["mapout find --body"] = (a.repo, lambda s: [m, "find", f"{s['path']}:{s['line']}", "--body"])
     if c:

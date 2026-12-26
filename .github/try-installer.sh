@@ -1,0 +1,37 @@
+#!/bin/bash
+# Packs the debug build like a release and installs it from a local address.
+set -euo pipefail
+
+exe=""
+case "$(uname -s)-$(uname -m)" in
+    Darwin-*) target="$(uname -m | sed s/arm64/aarch64/)-apple-darwin" ;;
+    Linux-*) target="$(uname -m)-unknown-linux-musl" ;;
+    *) target=x86_64-pc-windows-msvc exe=.exe ;;
+esac
+here=$PWD
+work=$(mktemp -d)
+trap 'kill "${server:-}" 2>/dev/null || true; rm -rf "$work"' EXIT
+mkdir "$work/served" "$work/a project"
+cp "target/debug/mapout$exe" "$work/"
+cd "$work/served"
+tar -czf "mapout-$target.tar.gz" -C .. "mapout$exe"
+if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
+$sum "mapout-$target.tar.gz" >"mapout-$target.tar.gz.sha256"
+python=$(command -v python3 || command -v python)
+"$python" -m http.server 8731 --bind 127.0.0.1 >/dev/null 2>&1 &
+server=$!
+sleep 2
+
+export MAPOUT_BASE_URL=http://127.0.0.1:8731
+cd "$work/a project"
+echo "def hello(): pass" >a.py
+# Twice, because replacing an installed program is a case of its own.
+for _ in 1 2; do
+    if [ -n "$exe" ]; then
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$here/install.ps1")"
+    else
+        sh "$here/install.sh"
+    fi
+done
+.mapout/bin/mapout$exe find hello | grep "def hello()"
+test -f .mcp.json

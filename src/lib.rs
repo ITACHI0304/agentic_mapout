@@ -1,0 +1,266 @@
+//! mapout answers questions about a repository in few tokens.
+
+pub mod facts;
+pub mod git;
+pub mod graph;
+pub mod init;
+pub mod lang;
+pub mod mcp;
+pub mod render;
+pub mod secrets;
+
+mod eval;
+mod find;
+mod impact;
+mod links;
+mod map;
+mod mentions;
+mod modules;
+mod proof;
+mod query;
+mod store;
+mod surface;
+mod walk;
+
+use anyhow::{Context, Result, bail};
+use facts::FileFacts;
+pub use find::FindOptions;
+use graph::{DefId, Edge, Graph};
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+pub use store::RefreshStats;
+
+/// Answers questions about one project folder.
+pub struct Engine {
+    root: PathBuf,
+    graph: Graph,
+    listing: walk::Listing,
+    ranks: OnceLock<map::Ranks>,
+    /// A file no longer had its indexed content while an answer was made.
+    changed: AtomicBool,
+}
+
+/// Most tokens in an answer unless the caller asks for another limit.
+pub const MAP_LIMIT: usize = 1200;
+pub const IMPACT_LIMIT: usize = 800;
+pub const SURFACE_LIMIT: usize = 800;
+
+/// Skipped files that are searched for a name before saying it has no uses.
+const SEARCHED: usize = 200;
+
+impl Engine {
+    pub fn open(root: &Path) -> Result<Engine> {
+        let root = root
+            .canonicalize()
+            .with_context(|| format!("no such folder: {}", root.display()))?;
+        let files = store::load(&root);
+        Ok(Engine {
+            root,
+            graph: Graph::new(files),
+            listing: walk::Listing::default(),
+            ranks: OnceLock::new(),
+            changed: AtomicBool::new(false),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Brings the index up to date with the files. Every query does this first.
+    pub fn refresh(&mut self) -> Result<RefreshStats> {
+        self.listing = walk::list(&self.root)?;
+        let (files, stats, dirty) = store::refresh(&self.graph.files, &self.listing);
+        if dirty {
+            // An index that cannot be saved only costs time on the next run.
+            let _ = store::save(&self.root, &files);
+        }
+        if stats.parsed > 0 || stats.removed > 0 {
+            self.graph = Graph::new(files);
+            self.ranks = OnceLock::new();
+        } else {
+            self.graph.files = files;
+        }
+        Ok(stats)
+    }
+
+    pub fn files(&self) -> &[Arc<FileFacts>] {
+        &self.graph.files
+    }
+
+    pub fn graph(&self) -> &Graph {
+        &self.graph
+    }
+
+    /// The most important files and symbols, or an outline of one file.
+    pub fn map(&mut self, path: Option<&str>, limit: usize) -> Result<String> {
+        self.settled(|engine| map::map(engine, path, limit))
+    }
+
+    /// Where symbols are and what uses them. Names may be separated by spaces
+    /// or commas.
+    pub fn find(&mut self, names: &str, options: FindOptions) -> Result<String> {
+        self.find_all(&[names.to_string()], options)
+    }
+
+    pub fn find_all(&mut self, names: &[String], options: FindOptions) -> Result<String> {
+        self.settled(|engine| find::find(engine, names, options))
+    }
+
+    /// The same for scripts: an object for one name, a list for several.
+    pub fn find_json(&mut self, names: &[String]) -> Result<Value> {
+        self.settled(|engine| find::find_json(engine, names))
+    }
+
+    /// Answers from one state of the files, starting over if they change.
+    fn settled<T>(&mut self, answer: impl Fn(&Engine) -> Result<T>) -> Result<T> {
+        for _ in 0..3 {
+            self.refresh()?;
+            self.changed = AtomicBool::new(false);
+            let result = answer(self);
+            if !self.changed.load(Ordering::Relaxed) {
+                return result;
+            }
+        }
+        // Files that change this fast are left out of the answer.
+        answer(self)
+    }
+
+    /// What a symbol reaches, or without a name, what git says has changed.
+    pub fn impact(
+        &mut self,
+        name: Option<&str>,
+        base: Option<&str>,
+        limit: usize,
+    ) -> Result<String> {
+        self.settled(|engine| match name {
+            Some(name) => impact::of_symbol(engine, name, limit),
+            None => impact::of_changes(engine, base, limit),
+        })
+    }
+
+    /// Ports, routes and names of environment variables.
+    pub fn surface(&mut self, limit: usize) -> Result<String> {
+        self.settled(|engine| surface::surface(engine, limit))
+    }
+
+    /// Answers MCP requests on stdin until it closes.
+    pub fn serve(&mut self) -> Result<()> {
+        mcp::serve(std::io::stdin().lock(), std::io::stdout().lock(), self)
+    }
+
+    fn answer(&mut self, tool: &str, args: &Map<String, Value>) -> Result<String> {
+        let text = |key: &str| args.get(key).and_then(Value::as_str);
+        let is_set = |key: &str| args.get(key).and_then(Value::as_bool) == Some(true);
+        let budget = args.get("budget").and_then(Value::as_u64);
+        let budget = |default: usize| budget.map_or(default, |b| b.try_into().unwrap_or(default));
+        match tool {
+            "map" => self.map(text("path"), budget(MAP_LIMIT)),
+            "find" => {
+                let body = is_set("body");
+                let options = FindOptions {
+                    body,
+                    guesses: is_set("guesses"),
+                    limit: budget(FindOptions::default_limit(body)),
+                };
+                self.find(text("name").unwrap_or(""), options)
+            }
+            "impact" => self.impact(text("name"), text("base"), budget(IMPACT_LIMIT)),
+            "surface" => self.surface(budget(SURFACE_LIMIT)),
+            _ => bail!("unknown tool {tool}"),
+        }
+    }
+
+    fn ranks(&self) -> &map::Ranks {
+        self.ranks.get_or_init(|| map::rank(&self.graph))
+    }
+
+    /// A path as the index has it, from one that may be absolute.
+    fn relative(&self, path: &str) -> String {
+        let root = self.root.to_string_lossy();
+        let inner = path
+            .strip_prefix(&*root)
+            .filter(|p| p.is_empty() || p.starts_with('/'));
+        let path = inner.map_or(path, |p| p.trim_start_matches('/'));
+        let path = path.trim_start_matches("./").trim_end_matches('/');
+        if path == "." { "" } else { path }.to_string()
+    }
+
+    /// Current text of a file in the project.
+    fn source(&self, path: &str) -> Result<String> {
+        let text = store::read_text(&self.root, path);
+        text.with_context(|| format!("cannot read {path}"))
+    }
+
+    /// Text of an indexed file, matching the lines in the index.
+    fn current(&self, file: u32) -> Option<String> {
+        let text = store::read_indexed(&self.root, self.graph.file(file));
+        if text.is_none() {
+            self.changed.store(true, Ordering::Relaxed);
+        }
+        text
+    }
+
+    /// Says which files that were not indexed contain a name, if any do.
+    fn skipped_mentioning(&self, name: &str) -> Option<String> {
+        let skipped = self.graph.files.iter().filter(|f| f.skipped.is_some());
+        let found: Vec<String> = skipped
+            .take(SEARCHED)
+            .filter(|f| match self.source(&f.path) {
+                Ok(text) => text.contains(name),
+                Err(_) => true,
+            })
+            .map(|f| {
+                let reason = f.skipped.map_or("", facts::Skip::label);
+                format!("{} ({reason})", render::shown(&f.path))
+            })
+            .take(3)
+            .collect();
+        (!found.is_empty()).then(|| format!("not indexed: {}", found.join(", ")))
+    }
+
+    /// The definition that a line names, or has in its decorators or signature.
+    pub fn definition_at(&self, path: &str, line: u32) -> Option<DefId> {
+        let id = self.definition_around(path, line)?;
+        let def = self.graph.def(id);
+        (def.line == line || (def.start_line..=def.sig_end_line).contains(&line)).then_some(id)
+    }
+
+    /// The definition named on a line, else the innermost one around it.
+    pub fn definition_around(&self, path: &str, line: u32) -> Option<DefId> {
+        let file = self.graph.file_at(path)?;
+        let facts = self.graph.file(file);
+        let around = facts.defs.iter().enumerate().filter(|(_, d)| {
+            let is_here = d.line == line || (d.start_line..=d.end_line).contains(&line);
+            is_here && !facts.str(d.name).is_empty()
+        });
+        let best = around.min_by_key(|(i, d)| match d.line == line {
+            true => (0, *i as u32),
+            false => (1 + d.end_line - d.start_line, *i as u32),
+        });
+        best.map(|(i, _)| DefId {
+            file,
+            def: i as u32,
+        })
+    }
+
+    /// Every use of the definition at `path:line`.
+    pub fn references(&mut self, path: &str, line: u32) -> Result<Vec<Edge>> {
+        self.refresh()?;
+        let id = self
+            .definition_at(path, line)
+            .with_context(|| format!("no definition at {path}:{line}"))?;
+        Ok(links::references(&self.graph, &self.graph.same_symbol(id)))
+    }
+}
+
+impl mcp::Tools for Engine {
+    fn call(&mut self, name: &str, args: &Map<String, Value>) -> Result<String> {
+        match self.answer(name, args) {
+            Ok(text) => Ok(render::emit(&text)),
+            Err(error) => bail!(render::emit(&format!("{error:#}"))),
+        }
+    }
+}

@@ -1,0 +1,47 @@
+[package]
+name = "mapout"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+description = "Small, current, accurate answers about a code repository, for coding agents"
+license = "MIT"
+repository = "https://github.com/ITACHI0304/agentic_mapout"
+readme = "README.md"
+keywords = ["mcp", "code-search", "tree-sitter", "agents", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = ["bench/", "docs/", ".github/"]
+
+[dependencies]
+anyhow = "1.0.105"
+blake3 = "1.8.9"
+clap = { version = "4.6.10", features = ["derive"] }
+ignore = "0.4.35"
+postcard = { version = "1", features = ["use-std"] }
+rayon = "1.12.0"
+regex = "1.13.2"
+rustc-hash = "2.1.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+toml_edit = "0.25.22"
+tree-sitter = "0.27"
+tree-sitter-c = "0.24.2"
+tree-sitter-cpp = "0.23.4"
+tree-sitter-go = "0.25.0"
+tree-sitter-java = "0.23.5"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python = "0.25.0"
+tree-sitter-rust = "0.24.2"
+tree-sitter-typescript = "0.23.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "unwind"
+
+[dev-dependencies]
+tempfile = "3.27.0"
