@@ -85,7 +85,7 @@ fn identity(path: &Path, meta: &std::fs::Metadata) -> Option<[u8; 32]> {
         hasher.update(&meta.creation_time().to_le_bytes());
         hasher.update(&created.to_le_bytes());
         hasher.update(dir.join(name).as_os_str().as_encoded_bytes());
-        return Some(*hasher.finalize().as_bytes());
+        Some(*hasher.finalize().as_bytes())
     }
     #[cfg(not(windows))]
     {
