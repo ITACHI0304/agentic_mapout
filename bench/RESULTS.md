@@ -53,7 +53,7 @@ Three questions of the form "find every use of this symbol", each answered once 
 
 ## Speed and memory
 
-Django, about 7,000 files:
+Django, about 7,000 files, of which 3,054 are Python or JavaScript:
 
 | | |
 |---|---|
