@@ -87,7 +87,9 @@ For Python, JavaScript and TypeScript, `complete list` means that every place wh
 
 ## Results
 
-On seven open source projects in Python, TypeScript, C and C++, mapout found uses more accurately than CodeGraph, and its answers stayed under about 1,000 tokens where a text search gave up to 828,000. A first small test with whole agent tasks showed no token saving yet. The numbers, their limits and how to repeat them are in [bench/RESULTS.md](bench/RESULTS.md).
+On seven open source projects in Python, TypeScript, C and C++, mapout found uses more accurately than CodeGraph, and its answers stayed under about 1,000 tokens where a text search gave up to 828,000.
+
+In a whole-task benchmark with ordinary shell tools as the baseline, adding `find` increased total token use by 17.4%. A separate retest with `find --edit` used 22.0% fewer tokens on Django and 19.2% more on Click. All three repetitions per project followed the same pattern. See [bench/RESULTS.md](bench/RESULTS.md) for the setup, cached token counts and limitations.
 
 ## Development
 

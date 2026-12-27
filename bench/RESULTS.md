@@ -41,6 +41,8 @@ The MCP tool definitions and startup instructions together take 1,437 bytes, dow
 
 ## Whole tasks with an agent
 
+### Small lookups
+
 Three questions of the form "find every use of this symbol", each answered once by a small model with grep only and once with mapout as well. All six answers were right.
 
 | Question | grep: tokens / calls | mapout: tokens / calls |
@@ -49,7 +51,49 @@ Three questions of the form "find every use of this symbol", each answered once 
 | Django, a method called `all` | 62,767 / 2 | 63,213 / 2 |
 | Django, one of two classes `Distance` | 65,794 / 3 | 67,442 / 2 |
 
-**This shows no saving.** About 60,000 tokens of each run are the agent's own start-up cost, and the model could answer these questions with one to three searches. One run each is also too few to tell small differences apart. Answers have since changed (aliases, shorter lists for common names), and the test has not been repeated. Longer tasks have not been measured.
+**This shows no saving.** About 60,000 tokens of each run are the agent's own start-up cost, and the model could answer these questions with one to three searches. One run each is also too few to tell small differences apart. Answers have since changed (aliases, shorter lists for common names), and the lookup test has not been repeated.
+
+### Multi-file changes
+
+On 27 December 2026, GPT-6.3-Astra at medium effort changed two pinned Python projects. Click needed custom line endings and flushing in `echo` and `secho`, plus migration of existing callers. Django needed bounded reads in file and upload APIs and a line iterator preserving split line endings. Each task ran three times per arm in fresh checkouts. Both arms could use ordinary shell tools. The mapout arm also received a short instruction to use it.
+
+Each cell shows **plain / mapout**. Total tokens are cached input + uncached input + output as recorded by Codex, including startup. Calls count completed `tool_call` events once, even when a call ran several commands. [Hidden checks](agent/checks.py) exercised the changed APIs and the grader required a changed Python test. We reviewed available test and documentation changes. Neither full upstream suite was run.
+
+#### Initial run with `find`
+
+**No saving.** All 12 changes passed. Mapout used fewer total tokens in two of six pairs. Across all pairs it used **17.4% more** tokens and made eight more calls. Excluding cached input, usage rose from 124,415 to 139,120 tokens (+11.8%). The median paired increase was 49,796 tokens for Click and 2,349 for Django.
+
+| Pair | Total tokens | Cached input | Uncached input | Output | Calls |
+|---|---:|---:|---:|---:|---:|
+| Click 1 | 125,105 / 221,401 | 108,508 / 203,105 | 14,144 / 14,563 | 2,453 / 3,733 | 6 / 11 |
+| Click 2 | 123,249 / 173,045 | 106,009 / 152,886 | 14,626 / 16,647 | 2,614 / 3,512 | 6 / 8 |
+| Click 3 | 163,903 / 149,362 | 146,251 / 131,107 | 14,816 / 15,431 | 2,836 / 2,824 | 8 / 7 |
+| Django 1 | 236,012 / 238,361 | 211,813 / 205,765 | 20,659 / 28,844 | 3,540 / 3,752 | 9 / 9 |
+| Django 2 | 242,975 / 213,533 | 217,519 / 188,988 | 21,564 / 21,283 | 3,892 / 3,262 | 9 / 8 |
+| Django 3 | 182,663 / 265,597 | 159,392 / 240,328 | 19,903 / 21,404 | 3,368 / 3,865 | 7 / 10 |
+| **All six** | 1,073,907 / 1,261,299 | 949,492 / 1,122,179 | 105,712 / 118,172 | 18,703 / 20,948 | 45 / 53 |
+
+The command logs confirmed successful `find` output in all six mapout sessions and no mapout use in the controls. Agents also searched or reopened source. The runner staged every file without an initial commit, so `git status` could print thousands of paths. Login shells sometimes resolved `python3` to 3.9 despite the prompt specifying 3.13.
+
+#### Retest with `find --edit`
+
+The [runner](agent/README.md) at `a461e34` started both arms with clean Git status, specified `python3.13` and asked agents to avoid duplicate reads. The treatment used `find --edit` to request several definitions together. Compare each treatment with its own controls. The shared setup changed between rounds, so a change in absolute totals cannot be attributed to `--edit` alone.
+
+The temporary logs disappeared during an interruption. Three completed results survived in the session record (both Click 1 arms and Django 1 with mapout). Those results include tool counts, usage and passing grades. The source output was observed in both mapout runs. The original patches for those three runs are no longer available for review.
+
+| Pair | Total tokens | Cached input | Uncached input | Output | Calls |
+|---|---:|---:|---:|---:|---:|
+| Click 1 | 78,170 / 94,636 | 68,292 / 84,191 | 7,901 / 8,157 | 1,977 / 2,288 | 5 / 6 |
+| Click 2 | 101,062 / 113,030 | 88,036 / 101,102 | 10,098 / 9,336 | 2,928 / 2,592 | 6 / 7 |
+| Click 3 | 115,147 / 143,104 | 103,502 / 131,051 | 9,332 / 9,361 | 2,313 / 2,692 | 7 / 9 |
+| Django 1 | 150,311 / 110,080 | 136,049 / 94,138 | 10,442 / 12,728 | 3,820 / 3,214 | 9 / 7 |
+| Django 2 | 149,612 / 121,844 | 135,923 / 110,171 | 10,445 / 8,662 | 3,244 / 3,011 | 9 / 8 |
+| Django 3 | 179,938 / 142,396 | 165,261 / 129,119 | 10,625 / 9,915 | 4,052 / 3,362 | 11 / 9 |
+| **All six** | 774,240 / 725,090 | 697,063 / 649,772 | 58,843 / 58,159 | 18,334 / 17,159 | 47 / 46 |
+
+All 12 retest changes passed. We resumed the remaining nine trials using the same binary, CLI, Python version and pinned revisions. We verified the nine event logs against their saved counts. All six mapout sessions returned source from `find --edit` and none of the controls used mapout.
+
+**The result depended on the task.** Mapout used fewer tokens in all three Django pairs (22.0% fewer in total, median difference −37,542) and more in all three Click pairs (19.2% more, median difference +16,466). The six pairs together used 49,150 fewer tokens (6.35%). Cached input accounted for 47,291 of that difference. Uncached input plus output fell from 77,177 to 75,318 (2.41%). These counts measure token use, not a change in charges or subscription allowance. Two tasks with three repetitions each are too few to predict savings on other work.
 
 ## Speed and memory
 
