@@ -1,0 +1,46 @@
+# Paired code change trials
+
+Each task runs three times with ordinary shell tools and three times with the same tools plus mapout. Click changes output and flushing across two functions and their callers. Django adds a read limit to file and upload APIs while preserving line iteration. The exact prompts live in [bench.py](bench.py). These tasks measure code changes on two Python projects and cannot establish a general token saving.
+
+## Offline preparation
+
+Use a Unix host with Git, tar, rg and CPython 3.13. Ensure the interpreter directory includes a `python3` executable. Use an environment without pytest or project dependencies to match the prompts. Build mapout with `cargo build --release` before a live run. Set `REPOS` to a directory containing trusted checkouts with these HEADs. Each trial extracts a fresh Git archive of the pinned revision, ignoring local changes.
+
+| Directory | Repository | Commit |
+|---|---|---|
+| click | pallets/click | `fb0a8e1a6283e5267478120a6cc0a01909fff3b0` |
+| django | django/django | `bb4be85f88aa6535bcebf2cf2f7ea5661d8b45b5` |
+
+From the mapout root, use a new local output folder outside the project and the checkouts. Keep this shell open for subsequent commands.
+
+```sh
+OUT=$(mktemp -d)
+python3.13 -B -m unittest discover -s bench/agent
+python3.13 -B bench/agent/bench.py prepare "$OUT/baseline" --repos "$REPOS"
+```
+
+Preparation verifies that the two unmodified projects fail [checks.py](checks.py) on the expected missing parameters. Neither command needs Codex or contacts a model.
+
+## Live trials
+
+**The next command authorizes up to 12 Codex sessions and consumes the signed-in account's ChatGPT allowance.** Run it only with the account owner's permission. Use a trusted, isolated environment with no unrelated private files or credentials. The grader directly executes modified Python code. Workspace sandboxing applies to the agent, not the grader. Prompts and task context go to the model provider. Keep the entire output tree private, including logs, prompts and patches.
+
+Use a Codex CLI with ChatGPT login and access to `gpt-6.3-astra` at medium effort. The reference CLI was `0.180.0-alpha.5.1` with Python 3.13.18. The runner passes a minimal environment without API keys, checks the login type, ignores user configuration and disables web search, memories and subagents. It copies the binary once, records its SHA-256 and tool versions, rejects a control PATH containing mapout and adds the binary directory only for the treatment. The treatment prompt asks for at least one mapout search.
+
+```sh
+python3.13 -B bench/agent/bench.py run "$OUT/runs" --repos "$REPOS" \
+  --mapout "$PWD/target/release/mapout" --use-chatgpt-allowance
+```
+
+The first arm alternates by project and repetition. Runs are serial by default. The first session must succeed before any others start. An optional `--jobs 2` overlaps later sessions, which may affect timing and cache behavior. Each session times out after 900 seconds. A later failure can leave other scheduled tasks running. Inspect local logs before rerunning. A new run requires a fresh output directory and a new allowance decision.
+
+## Offline analysis
+
+```sh
+python3.13 -B bench/agent/bench.py summary "$OUT/runs"
+```
+
+- Read one `turn.completed` per trial. Total tokens are input, including cached input, plus output. Each result records cached and uncached input separately. Startup is included.
+- Calls count completed action items such as shell commands and edits. Messages, plans and reasoning are excluded. One shell command may contain several searches. The mapout command count uses a text pattern. Verify actual tool use and the event schema against private logs before reporting results.
+- The grader checks API behavior and requires a changed Python test file. Review the diffs for meaningful tests, documentation and unrelated changes. The grader does not run either project's full suite.
+- Report all outcomes, including missing trials. For each project the summary gives median paired differences (mapout minus plain), first for completed pairs and then for pairs passing both arms. A negative token difference means fewer tokens with mapout. Never count a missing run as zero. Include failures and inconclusive findings in the report.
