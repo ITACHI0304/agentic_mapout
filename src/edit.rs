@@ -96,7 +96,12 @@ pub(crate) fn find_edit(
     for span in spans {
         if let Some(prev) = merged.last_mut()
             && prev.id.file == span.id.file
-            && prev.last >= span.first
+            && (prev.last >= span.first
+                || (prev.last.checked_add(1) == Some(span.first)
+                    && g.name(prev.id) == g.name(span.id)
+                    && g.def(prev.id).parent == g.def(span.id).parent
+                    && title(g.file(prev.id.file), prev.id.def)
+                        == title(g.file(span.id.file), span.id.def)))
         {
             prev.last = prev.last.max(span.last);
             prev.priority = prev.priority.min(span.priority);

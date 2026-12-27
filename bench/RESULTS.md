@@ -2,6 +2,63 @@
 
 Measured on 27 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Three-way coding benchmark
+
+We tested three multi-file changes with GPT-6.3-Astra at medium effort on the same Mac. Each project had two fresh sessions per tool. The controls used ordinary shell tools, including grep and rg. Each graph arm had the same shell tools plus a prebuilt graph and a short tool-specific hint. All agents used their assigned tool. We verified usage against the CLI event logs and kept failures in the comparison. See [the reproduction instructions](agent/THREE_WAY.md) and [18 original measurements](agent/three-way.csv).
+
+The Django task added gzip settings across middleware and synchronous and asynchronous streams. The Hono task added field and byte limits to TypeScript form parsing and a typed request method. The LevelDB task added cache counters across the sharded C++ implementation, public headers and C bindings. All 18 changes passed focused behavior checks and changed test files. Unmodified versions failed those checks. This does not establish production correctness. We did not run all upstream suites or prove thread safety.
+
+### Original comparison
+
+Totals cover six tasks per tool. Time is the mean elapsed time per session, including model decisions and any tests the agent ran. Index setup is a separate mean per fresh checkout. Three sessions could run concurrently. Token totals count all input, including cached tokens, plus output. Neither token column measures a bill or remaining allowance.
+
+| Tool | Passed | Total tokens | Uncached input + output | Calls | Seconds | Setup seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Plain search | 6/6 | 999,535 | 109,445 | 48 | 97.33 | 0 |
+| CodeGraph 1.6.7 | 6/6 | 1,048,335 | 105,153 | 51 | 99.94 | 5.878 |
+| mapout `cb07e4e` | 6/6 | 1,064,784 | 103,312 | 53 | 96.49 | 0.416 |
+
+Mapout used the fewest uncached input plus output tokens and had the shortest average time, but the highest total token count. Its time advantage over plain search was under one second. The difference in setup includes each tool's startup procedure. CodeGraph ran init with local indexing and mapout built the index through a short map query.
+
+Each cell below gives total tokens over two sessions and mean seconds per session.
+
+| Project | Plain search | CodeGraph | Original mapout |
+|---|---:|---:|---:|
+| Django | 229,698 / 88.2 | 238,205 / 87.4 | 241,543 / 80.8 |
+| Hono | 352,841 / 107.5 | 416,488 / 120.6 | 450,475 / 119.1 |
+| LevelDB | 416,996 / 96.3 | 393,642 / 91.8 | 372,766 / 89.6 |
+
+Hono accounted for most of the extra tokens. One mapout run used 282,180 tokens across 14 calls, including a failed patch attempt and additional compile checks. The second used 168,295 across eight calls and beat both alternatives. The first command returned the correct code but presented a method implementation before its overloads. There is no evidence that ordering alone caused the failed patch.
+
+### Reference accuracy and lookup speed
+
+This separate test used 182 symbols from the language-server sample. Each cell gives mean per-symbol F1 and median warm query time in milliseconds. It compares all reported locations from whole-word fixed-string git grep, CodeGraph callers and mapout exact references. Calling code is a narrower question than all references. A text match alone cannot disambiguate unrelated symbols. The command timings include process startup and parsing, with the tool order rotated per symbol.
+
+| Project | Symbols | Plain search | CodeGraph | Original mapout |
+|---|---:|---:|---:|---:|
+| Django | 60 | 0.668 / 37.8 | 0.780 / 60.9 | 0.983 / 61.2 |
+| Hono | 61 | 0.795 / 12.3 | 0.689 / 60.5 | 0.891 / 12.7 |
+| LevelDB | 61 | 0.705 / 9.2 | 0.535 / 60.8 | 0.848 / 8.7 |
+
+Mapout had the highest mean F1 in each project. Plain search recovered more reference lines, especially on Hono (94.8% recall versus 40.6% for exact mapout). Hono precision was 27.2% for plain search and 100% for exact mapout. For broad audits inspect uncertain matches and search text too. On LevelDB CodeGraph returned no matching definition for 24 of 61 queries under the filename and line matching rule. Those were scored as empty answers.
+
+### Revised build
+
+We ran [six fresh mapout sessions](agent/three-after.csv) with the same prompts and compared them with the original controls. We overlapped loading the saved index with walking the tree, avoided building the graph twice at startup and reused inherited ignore rules within each walk. Edit previews now keep adjacent overloads in source order. On Hono the batched parseBody preview shrank from 1,083 to 991 bytes.
+
+| Project | Passed | Total tokens | Uncached input + output | Calls | Mean seconds | Mean setup seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Django | 2/2 | 282,773 | 31,638 | 15 | 92.63 | 0.622 |
+| Hono | 2/2 | 430,066 | 38,462 | 21 | 112.88 | 0.324 |
+| LevelDB | 2/2 | 415,504 | 33,822 | 20 | 85.73 | 0.251 |
+| Combined | 6/6 | 1,128,343 | 103,922 | 56 | 97.08 | 0.399 |
+
+Hono used 4.5% fewer total tokens than the original mapout runs. Increases on Django and LevelDB brought the overall total up 6.0%. The revised sessions made three more calls overall, and cached input accounted for 62,949 of the 63,559 extra tokens. Two sessions per project cannot isolate the effect of the changes from variation in agent decisions.
+
+Compared with plain search and CodeGraph respectively, revised mapout used 12.9% and 7.6% more total tokens. Excluding cached input, it used 5.0% and 1.2% fewer. Session times were close. These data do not show consistent whole-task savings.
+
+An alternating replay of all 182 lookups preserved the [reference results](agent/reference-scores.csv) byte for byte. Median warm lookup times fell from 72.90 to 69.09 ms on Django, 12.46 to 10.84 ms on Hono and 8.55 to 7.53 ms on LevelDB. Timing varied with machine load.
+
 ## Accuracy
 
 The question: where is this symbol used? The judge is a language server (pyright, tsserver or clangd), asked about 47 to 62 randomly picked symbols per repository. A score of 1 means every use was found and nothing else was listed. `per symbol` is the average F1 score over the symbols. The other two columns count all uses together, so a few heavily used symbols decide them.

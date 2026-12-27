@@ -92,7 +92,7 @@ For Python, JavaScript and TypeScript, `complete list` means that every place wh
 
 On seven open source projects in Python, TypeScript, C and C++, mapout found uses more accurately than CodeGraph, and its answers stayed under about 1,000 tokens where a text search gave up to 828,000.
 
-Across two multi-file coding tasks, token use varied with the project and the agent's search strategy. In the latest six pairs, agents using one batched mapout lookup used 0.38% more total tokens on Click and 1.53% more on Django. We have no consistent whole-task saving. See [bench/RESULTS.md](bench/RESULTS.md) for all rounds, cached counts and limitations.
+On larger Django, Hono and LevelDB changes, all 24 agent sessions passed focused checks. Revised mapout used 12.9% more total tokens than plain search and 7.6% more than CodeGraph. Excluding cached input, it used 5.0% fewer tokens than plain search and 1.2% fewer than CodeGraph. Earlier Click and Django trials also showed no consistent whole-task saving. See [the results](bench/RESULTS.md) for timings, recall and limitations.
 
 ## Development
 

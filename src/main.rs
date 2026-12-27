@@ -119,7 +119,7 @@ fn run(cli: Cli) -> Result<String> {
         Command::Remove { dry_run } => return init::remove(&root, dry_run),
         _ => check_root(&root)?,
     }
-    let mut engine = Engine::open(&root)?;
+    let mut engine = Engine::for_command(&root)?;
     match cli.command {
         Command::Map { path, limit } => {
             engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))

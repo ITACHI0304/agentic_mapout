@@ -408,3 +408,52 @@ send(password='outside999private')
         assert!(!String::from_utf8_lossy(&data).contains("999private"));
     }
 }
+
+#[test]
+fn edit_keeps_adjacent_typescript_overloads_in_source_order() {
+    let p = project(
+        "=== api.ts
+export class Reader {
+  read(value: string): string;
+  read(value: number): number;
+  read(value: any) { return value; }
+  reset() {}
+}
+",
+    );
+    let out = run(p.root(), &["find", "--edit", "Reader.read"]);
+    let answer = text(&out.stdout);
+    assert!(answer.contains("api.ts:2-4  Reader.read\n  read(value: string): string;\n  read(value: number): number;\n  read(value: any) { return value; }"), "{answer}");
+    assert!(!answer.contains("reset"));
+}
+
+#[test]
+fn command_refresh_rechecks_nested_ignore_rules_after_warm_start() {
+    let p = project(
+        "=== .gitignore
+*.py
+=== src/.gitignore
+!main.py
+=== src/deep/main.py
+def visible(): pass
+=== src/deep/secret.py
+def hidden(): pass
+=== other/main.py
+def outside(): pass
+",
+    );
+    let mut warm = p.engine();
+    warm.refresh().unwrap();
+    let mut engine = mapout::Engine::for_command(p.root()).unwrap();
+    engine.refresh().unwrap();
+    assert!(engine.graph().file_at("src/deep/main.py").is_some());
+    assert!(engine.graph().file_at("src/deep/secret.py").is_none());
+    assert!(engine.graph().file_at("other/main.py").is_none());
+    p.write("src/deep/.ignore", "main.py\n");
+    engine.refresh().unwrap();
+    assert!(engine.graph().file_at("src/deep/main.py").is_none());
+    p.write("src/deep/.ignore", "!main.py\n");
+    p.write("src/deep/main.py", "def renamed(): pass\n");
+    let answer = engine.find_edit(&["renamed".into()], 100).unwrap();
+    assert!(answer.contains("def renamed()") && !answer.contains("visible"));
+}

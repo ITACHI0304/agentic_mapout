@@ -93,7 +93,7 @@ fn relative(root: &Path, file: &Path) -> Option<String> {
     Some(parts?.join("/"))
 }
 
-type Rules = Arc<[Option<Gitignore>; 3]>;
+type Rules = Arc<[Arc<Gitignore>]>;
 
 const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
@@ -176,15 +176,37 @@ fn rules_for(
     dir: &Path,
     case_insensitive: bool,
 ) -> Rules {
+    // Cache the effective rules per directory for this walk only. Most
+    // directories add no rules and can share their parent's entire chain.
+    let mut missing = Vec::new();
+    let mut inherited = Rules::default();
     {
         let guard = cache.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(level) = guard.get(dir) {
-            return level.clone();
+        for path in dir.ancestors() {
+            if let Some(rules) = guard.get(path) {
+                inherited = rules.clone();
+                break;
+            }
+            missing.push(path);
+            if path == base {
+                break;
+            }
         }
     }
-    let built = Arc::new(ignore_rules(base, dir, case_insensitive));
-    let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
-    guard.entry(dir.to_owned()).or_insert(built).clone()
+    for path in missing.into_iter().rev() {
+        let local = ignore_rules(base, path, case_insensitive);
+        if local.iter().any(Option::is_some) {
+            inherited = local
+                .into_iter()
+                .flatten()
+                .map(Arc::new)
+                .chain(inherited.iter().cloned())
+                .collect();
+        }
+        let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+        inherited = guard.entry(path.to_owned()).or_insert(inherited).clone();
+    }
+    inherited
 }
 
 pub fn list(root: &Path) -> Result<Listing> {
@@ -204,18 +226,19 @@ pub fn list(root: &Path) -> Result<Listing> {
                 return false;
             }
             let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-            let mut keep = true;
-            for dir in e.path().ancestors().skip(1).take(e.depth()) {
-                let level = rules_for(&rules, &base, dir, CASE_INSENSITIVE);
-                if let Some(matched) = level.iter().flatten().find_map(|m| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let Some(dir) = e.path().parent() else {
+                return false;
+            };
+            rules_for(&rules, &base, dir, CASE_INSENSITIVE)
+                .iter()
+                .find_map(|m| {
                     let result = m.matched(e.path(), is_dir);
                     (!result.is_none()).then(|| result.is_whitelist())
-                }) {
-                    keep = matched;
-                    break;
-                }
-            }
-            keep
+                })
+                .unwrap_or(true)
         })
         .build_parallel()
         .run(|| {

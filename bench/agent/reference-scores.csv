@@ -1,0 +1,10 @@
+project,tool,symbols,correct,returned,expected,precision,recall,mean_symbol_f1,median_ms,missing
+django,grep,60,547,21493,547,0.0255,1.0,0.6677,37.8,0
+django,codegraph,60,490,553,547,0.8861,0.8958,0.7796,60.9,0
+django,mapout,60,546,551,547,0.9909,0.9982,0.9829,61.2,0
+hono,grep,61,1397,5132,1473,0.2722,0.9484,0.7953,12.3,0
+hono,codegraph,61,288,295,1473,0.9763,0.1955,0.6893,60.5,3
+hono,mapout,61,598,598,1473,1.0,0.406,0.8912,12.7,0
+leveldb,grep,61,1268,2304,1268,0.5503,1.0,0.7049,9.2,0
+leveldb,codegraph,61,217,219,1268,0.9909,0.1711,0.5346,60.8,24
+leveldb,mapout,61,1106,1144,1268,0.9668,0.8722,0.8477,8.7,0

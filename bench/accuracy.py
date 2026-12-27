@@ -237,5 +237,6 @@ t.add_argument("--per-file", type=int, default=4); t.add_argument("--n", type=in
 s = sub.add_parser("score")
 s.add_argument("repo"); s.add_argument("--truth", required=True); s.add_argument("--mapout")
 s.add_argument("--codegraph"); s.add_argument("--cg-repo"); s.add_argument("--misses", action="store_true")
-a = ap.parse_args()
-{"truth": truth, "score": score}[a.cmd](a)
+if __name__ == "__main__":
+    a = ap.parse_args()
+    {"truth": truth, "score": score}[a.cmd](a)

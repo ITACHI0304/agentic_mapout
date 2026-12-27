@@ -37,6 +37,7 @@ pub use store::RefreshStats;
 pub struct Engine {
     root: PathBuf,
     graph: Graph,
+    load_on_refresh: bool,
     listing: walk::Listing,
     ranks: OnceLock<map::Ranks>,
     /// A file no longer had its indexed content while an answer was made.
@@ -53,13 +54,28 @@ const SEARCHED: usize = 200;
 
 impl Engine {
     pub fn open(root: &Path) -> Result<Engine> {
+        Self::open_inner(root, false)
+    }
+
+    /// For single-command clients whose first operation is a query. The first
+    /// refresh reads the index and lists the working tree concurrently.
+    pub fn for_command(root: &Path) -> Result<Engine> {
+        Self::open_inner(root, true)
+    }
+
+    fn open_inner(root: &Path, load_on_refresh: bool) -> Result<Engine> {
         let root = root
             .canonicalize()
             .with_context(|| format!("no such folder: {}", root.display()))?;
-        let files = store::load(&root);
+        let files = if load_on_refresh {
+            Vec::new()
+        } else {
+            store::load(&root)
+        };
         Ok(Engine {
             root,
             graph: Graph::new(files),
+            load_on_refresh,
             listing: walk::Listing::default(),
             ranks: OnceLock::new(),
             changed: AtomicBool::new(false),
@@ -72,13 +88,25 @@ impl Engine {
 
     /// Brings the index up to date with the files. Every query does this first.
     pub fn refresh(&mut self) -> Result<RefreshStats> {
-        self.listing = walk::list(&self.root)?;
-        let (files, stats, dirty) = store::refresh(&self.graph.files, &self.listing);
+        let initial = self.load_on_refresh;
+        let loaded;
+        let previous = if initial {
+            let (files, listing) =
+                rayon::join(|| store::load(&self.root), || walk::list(&self.root));
+            self.listing = listing?;
+            loaded = files;
+            &loaded
+        } else {
+            self.listing = walk::list(&self.root)?;
+            &self.graph.files
+        };
+        let (files, stats, dirty) = store::refresh(previous, &self.listing);
         if dirty {
             // An index that cannot be saved only costs time on the next run.
             let _ = store::save(&self.root, &files);
         }
-        if stats.parsed > 0 || stats.removed > 0 {
+        if initial || stats.parsed > 0 || stats.removed > 0 {
+            self.load_on_refresh = false;
             self.graph = Graph::new(files);
             self.ranks = OnceLock::new();
         } else {
