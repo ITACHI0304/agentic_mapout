@@ -95,6 +95,54 @@ All 12 retest changes passed. We resumed the remaining nine trials using the sam
 
 **The result depended on the task.** Mapout used fewer tokens in all three Django pairs (22.0% fewer in total, median difference −37,542) and more in all three Click pairs (19.2% more, median difference +16,466). The six pairs together used 49,150 fewer tokens (6.35%). Cached input accounted for 47,291 of that difference. Uncached input plus output fell from 77,177 to 75,318 (2.41%). These counts measure token use, not a change in charges or subscription allowance. Two tasks with three repetitions each are too few to predict savings on other work.
 
+#### Where the Click overhead came from
+
+In the previous round, Click rose from 294,379 to 350,770 total tokens. The extra 56,391 tokens break down into 56,514 more cached input tokens, 477 fewer uncached input tokens and 354 more output tokens. The model made 22 calls with mapout and 18 without. In the surviving Click logs the agent ran a standalone lookup, then searched again for literal argument values, tests and helper code. The controls grouped several searches into a single command. Repeated context across turns explains the accounting difference. These observations cannot attribute every extra call to mapout.
+
+The old answer gave locations for two test files covering the same symbol. The new view ranks one test per symbol first. An optional fixed-string filter scans resolved non-test call lines in file order, reading each caller file once during that scan. It drops duplicate locations and checks the file content against the index before reading. Redaction runs on the whole file before slicing or matching. A literal on a line is a lead for review. It does not establish which argument or call on that line contains it.
+
+#### Filtered call lines
+
+Both arms were asked to batch independent checks. The treatment described `--match` for literal migrations. All three Click agents used it and got all four caller locations. They still ran additional lookups. All 12 changes passed the focused checks.
+
+| Pair | Total tokens | Cached input | Uncached input | Output | Calls |
+|---|---:|---:|---:|---:|---:|
+| Click 1 | 70,143 / 100,415 | 59,126 / 88,334 | 9,009 / 9,305 | 2,008 / 2,776 | 4 / 6 |
+| Click 2 | 69,009 / 80,846 | 57,843 / 70,646 | 9,088 / 8,026 | 2,078 / 2,174 | 4 / 5 |
+| Click 3 | 106,124 / 83,555 | 92,526 / 71,932 | 10,363 / 9,169 | 3,235 / 2,454 | 6 / 5 |
+| Django 1 | 143,439 / 148,842 | 127,640 / 134,257 | 12,266 / 10,760 | 3,533 / 3,825 | 8 / 9 |
+| Django 2 | 129,831 / 119,590 | 113,025 / 105,444 | 12,424 / 10,636 | 4,382 / 3,510 | 7 / 7 |
+| Django 3 | 130,260 / 169,481 | 114,723 / 154,141 | 12,046 / 11,483 | 3,491 / 3,857 | 7 / 10 |
+| **All six** | 648,806 / 702,729 | 564,883 / 624,754 | 65,196 / 59,379 | 18,727 / 18,596 | 36 / 42 |
+
+Click used 7.97% more total tokens and 5.25% fewer uncached input plus output tokens. Django used 8.52% more total and 8.46% fewer excluding cached input. Across both projects, total tokens increased 8.31% and uncached input plus output fell 7.09%. Mapout used fewer total tokens in two of six pairs. The smaller Click penalty than in the previous round is encouraging, but both the common prompt and mapout guidance changed.
+
+#### One batched lookup
+
+The follow-up used the same release binary and identical control prompts as the filtered round. Only the treatment guidance changed. It asked for one mapout lookup alongside independent checks in the first shell call, qualified common names and ordinary tools afterward. All six treatment agents did one lookup in their first command. All three Click agents retrieved the four migration lines. No control used mapout. All 12 passed. We recounted both new rounds from the CLI event logs. The benchmark does not run `mapout init`, so these trials do not measure the revised setup instructions.
+
+| Pair | Total tokens | Cached input | Uncached input | Output | Calls |
+|---|---:|---:|---:|---:|---:|
+| Click 1 | 89,906 / 105,598 | 77,100 / 92,024 | 10,133 / 10,677 | 2,673 / 2,897 | 5 / 6 |
+| Click 2 | 103,477 / 103,023 | 90,584 / 90,836 | 9,981 / 9,844 | 2,912 / 2,343 | 6 / 6 |
+| Click 3 | 119,391 / 105,352 | 106,518 / 91,791 | 10,053 / 10,578 | 2,820 / 2,983 | 7 / 6 |
+| Django 1 | 150,033 / 122,144 | 134,276 / 107,435 | 11,963 / 11,166 | 3,794 / 3,543 | 8 / 7 |
+| Django 2 | 144,235 / 140,855 | 129,150 / 123,803 | 11,608 / 12,494 | 3,477 / 4,558 | 8 / 8 |
+| Django 3 | 129,901 / 167,671 | 114,092 / 152,091 | 12,061 / 11,013 | 3,748 / 4,567 | 7 / 10 |
+| **All six** | 736,943 / 744,643 | 651,720 / 657,980 | 65,799 / 65,772 | 19,424 / 20,891 | 41 / 43 |
+
+**No consistent whole-task saving.** Click used 313,973 tokens with mapout and 312,774 without (+0.38%). Each arm used 18 calls. Django used 430,670 versus 424,169 (+1.53%). Mapout used fewer tokens in four of six pairs, but the two increases outweighed them. Combined usage rose 1.04%, or 1.69% excluding cached input. The controls also varied between rounds. Three repetitions per task cannot establish that batching caused the narrower gap. For a known literal and directory, start with scoped search. For definitions across files, try one batched lookup and read only missing context.
+
+#### Git and source location checks
+
+[Offline checks](agent/context.py) compared output sizes on the pinned Click fixture. A fixed-string `git grep` for `nl=False` across Python files returned 46 lines (3,315 bytes). Restricting it to `src/click` gave all four target lines in 307 bytes. If the path and literal are known, that scoped search is the smallest of these options.
+
+For an edit needing definitions and test locations too, `mapout find --edit echo secho` returned 4,745 bytes. Adding `--match nl=False` returned 4,985 bytes, a 240-byte increase. All four locations matched a separate Python syntax-tree traversal and the displayed code matched the files. This saves 67 bytes over combining the current unfiltered answer and scoped grep. The filter replaces two sample call locations, so the outputs differ.
+
+On the 12 filtered-round patches, `git diff -U0` cut tracked production diff output from 59,254 to 40,034 bytes (32.4%) with the same ordered additions and deletions. It removes surrounding context that may help a reviewer. Mapout already uses `-U0` internally for impact analysis. These byte counts do not measure agent tokens or guarantee a private diff. Raw Git output can contain secrets.
+
+All seven exact-link F1 scores matched the table above. The 24 language cases still gave 23 correct results and one uncertain trait call. Regression tests cover unrelated same-name definitions, changed line numbers, duplicate calls on one line, ignored files, outside symlinks, output limits and synthetic credentials. Pattern-based redaction can miss credentials.
+
 ## Speed and memory
 
 Django, about 7,000 files, of which 3,054 are Python or JavaScript:

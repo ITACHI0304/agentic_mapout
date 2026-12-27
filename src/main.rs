@@ -40,6 +40,9 @@ enum Command {
         /// Show source blocks for editing, with a few call and test locations
         #[arg(long, conflicts_with_all = ["body", "guesses", "json"])]
         edit: bool,
+        /// Show non-test call lines containing this literal text (single line only)
+        #[arg(long = "match", requires = "edit", value_name = "TEXT")]
+        call_match: Option<String>,
         /// Print the source too
         #[arg(long)]
         body: bool,
@@ -124,10 +127,12 @@ fn run(cli: Cli) -> Result<String> {
         Command::Find {
             names,
             edit: true,
+            call_match,
             limit,
             ..
-        } => engine.find_edit(
+        } => engine.find_edit_matching(
             &names,
+            call_match.as_deref(),
             limit.limit.unwrap_or(FindOptions::default_limit(true)),
         ),
         Command::Find {

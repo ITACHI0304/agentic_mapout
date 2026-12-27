@@ -23,8 +23,9 @@ TASKS = {
     "click": """Extend click.echo and click.secho with keyword-only end: str | None = None and flush: bool = True. Preserve existing positional parameters. None keeps nl behavior. Any string (including empty) overrides nl. Append it outside styling, encoded as UTF-8 for bytes and bytearray. Preserve ANSI handling and stream selection. Disable all explicit flush calls when flush=False, including empty output and writes through a binary buffer. Preserve default flushing. Migrate every literal nl=False echo call in src/click to end="". Update the public docstrings and add regression tests.""",
     "django": """Add keyword-only limit=None to Django File.chunks and multiple_chunks and their upload overrides. A nonnegative integer caps total bytes (characters for text) from the beginning, without reading past the limit. Zero yields no chunks, negative raises ValueError, None preserves behavior including empty uploads. multiple_chunks must account for the cap. In-memory uploads stay single-chunk. Add File.iter_lines(chunk_size=None, *, limit=None) preserving current newline semantics, including CRLF split over chunks and final partial lines. Share the implementation with normal iteration, keeping legacy subclasses with chunks(self) working. Document the APIs and add regression tests.""",
 }
-COMMON = """ Work only within this checkout. Use shell tools and local files. Use targeted searches for missing context and avoid rereading code already shown. No network, installs, commits or subagents. Run Python 3.13 as python3.13 on PATH. No pytest or external dependencies are available, so run focused stdlib checks directly. Give a short summary."""
-HINT = """ Start with one mapout find --edit NAME... for the definitions you plan to change. Use bare method names to include overrides and qualify common names as Class.method. It prints source and line ranges. All usual shell tools remain available."""
+COMMON = """ Work only within this checkout. Use shell tools and local files. Batch independent checks in one tool call. Use targeted searches for missing context and avoid rereading code already shown. No network, installs, commits or subagents. Run Python 3.13 as python3.13 on PATH. No pytest or external dependencies are available, so run focused stdlib checks directly. Give a short summary."""
+FILTER_HINT = """ Use mapout find --edit NAME... for source and tests. For literal caller migrations add --match 'old=value' with the actual old text to include matching non-test call lines. Bare names include overrides."""
+BATCH_HINT = """ Include one mapout find --edit NAME... in your first shell call alongside independent checks. Qualify common names as Class.method. For literal migrations add --match 'old=value' with the actual old text. Use standard tools for remaining context."""
 MODEL = "gpt-6.3-astra"
 
 ARMS = ("plain", "mapout")
@@ -242,6 +243,7 @@ def main():
     a.add_argument("--repos", type=Path)
     a.add_argument("--mapout", type=Path)
     a.add_argument("--jobs", type=int, default=1)
+    a.add_argument("--strategy", choices=["filter", "batch"], default="filter")
     a.add_argument(
         "--use-chatgpt-allowance",
         action="store_true",
@@ -322,6 +324,7 @@ def main():
             "codex": sp.check_output([codex, "--version"], env=env, text=True).strip(),
             "pins": PINS,
             "jobs": args.jobs,
+            "strategy": args.strategy,
         }
         (dest / "metadata.json").write_text(json.dumps(metadata))
 
@@ -330,7 +333,8 @@ def main():
         out = dest / f"{task}-{rep}-{arm}"
         root = out / "work"
         checkout(args.repos.resolve() / task, root, PINS[task], env)
-        prompt = TASKS[task] + COMMON + (HINT if arm == "mapout" else "")
+        hint = BATCH_HINT if args.strategy == "batch" else FILTER_HINT
+        prompt = TASKS[task] + COMMON + (hint if arm == "mapout" else "")
         (out / "prompt.txt").write_text(prompt)
         if not live:
             if grade(py, root, task, env)["checks_passed"]:

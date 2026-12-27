@@ -3,11 +3,11 @@
 use crate::Engine;
 use crate::facts::RefKind;
 use crate::find::{lines_of, split_names};
-use crate::graph::{Confidence, DefId, Graph};
+use crate::graph::{Confidence, DefId, Edge};
 use crate::impact::is_test;
 use crate::links;
 use crate::query::{Lookup, look_up};
-use crate::render::{Page, count, distance, emit, order, shown, title};
+use crate::render::{Page, by_file, count, distance, emit, order, shown, title};
 use anyhow::{Result, bail};
 use rustc_hash::FxHashSet;
 use std::cmp::Reverse;
@@ -23,7 +23,15 @@ struct Span {
     priority: usize,
 }
 
-pub(crate) fn find_edit(engine: &Engine, names: &[String], limit: usize) -> Result<String> {
+pub(crate) fn find_edit(
+    engine: &Engine,
+    names: &[String],
+    needle: Option<&str>,
+    limit: usize,
+) -> Result<String> {
+    if needle.is_some_and(|s| s.trim().is_empty() || s.contains(['\n', '\r'])) {
+        bail!("--match needs non-empty single-line text");
+    }
     let g = engine.graph();
     let mut page = Page::new(limit);
     let mut seen = FxHashSet::default();
@@ -121,7 +129,11 @@ pub(crate) fn find_edit(engine: &Engine, names: &[String], limit: usize) -> Resu
             page.note("source unavailable".into());
             break;
         };
-        let block = emit(&lines_of(&text, span.first, span.last));
+        let block = emit(&lines_of(
+            &crate::secrets::redact(&text),
+            span.first,
+            span.last,
+        ));
         if !page.line(&block) {
             // Never cut a line mid-token. Redact the entire block before taking a prefix.
             let mut missing = block.lines().count();
@@ -138,8 +150,11 @@ pub(crate) fn find_edit(engine: &Engine, names: &[String], limit: usize) -> Resu
     }
     if left > 0 {
         page.note(format!("{} omitted", count(left, "source block")));
-    } else if !partial && seen.len() <= CONTEXT && page.room() >= 64 {
-        examples(g, &merged, &mut page);
+    }
+    if left == 0 && !partial && seen.len() <= CONTEXT && page.room() >= 64 {
+        examples(engine, &merged, &seen, needle, &mut page);
+    } else if needle.is_some() {
+        page.note("call search skipped".into());
     }
     if !problems.is_empty() {
         page.note(format!("{} unresolved: {}", problems.len(), problems[0]));
@@ -147,42 +162,121 @@ pub(crate) fn find_edit(engine: &Engine, names: &[String], limit: usize) -> Resu
     Ok(page.finish())
 }
 
-/// One location per file, favouring files with repeated calls.
-fn examples(g: &Graph, spans: &[Span], page: &mut Page) {
+/// Keep every selected definition, even when its source overlaps a larger block.
+fn examples(
+    engine: &Engine,
+    spans: &[Span],
+    selected: &FxHashSet<DefId>,
+    needle: Option<&str>,
+    page: &mut Page,
+) {
+    let g = engine.graph();
+    let mut ids: Vec<_> = selected.iter().copied().collect();
+    ids.sort_unstable();
     let mut seen = FxHashSet::default();
     let mut symbols = Vec::new();
-    for span in spans {
-        if !seen.contains(&span.id) {
-            let symbol = g.same_symbol(span.id);
+    for id in ids {
+        if !seen.contains(&id) {
+            let symbol = g.same_symbol(id);
             seen.extend(symbol.iter().copied());
             symbols.push(symbol);
         }
     }
-    let mut edges: Vec<_> = links::uses(g, &symbols)
-        .into_iter()
-        .flatten()
-        .filter(|edge| {
-            edge.confidence == Confidence::Exact
-                && edge.kind == RefKind::Call
+    let mut tests = Vec::new();
+    let mut calls = Vec::new();
+    for (symbol, mut edges) in symbols.iter().zip(links::uses(g, &symbols)) {
+        edges.retain(|e| {
+            e.confidence == Confidence::Exact
+                && e.kind == RefKind::Call
                 && !spans
                     .iter()
-                    .any(|s| s.id.file == edge.file && (s.first..=s.last).contains(&edge.line))
-        })
-        .collect();
-    order(g, &mut edges, Some(spans[0].id.file));
-    // Within tests, prefer files whose basename mentions the requested symbol.
-    edges.sort_by_key(|e| {
-        let name = g.file(e.file).path.rsplit('/').next().unwrap_or_default();
-        is_test(g, e) && !spans.iter().any(|s| name.contains(g.name(s.id)))
-    });
-    for (test, label) in [(true, "sample tests:"), (false, "sample calls:")] {
+                    .any(|s| s.id.file == e.file && (s.first..=s.last).contains(&e.line))
+        });
+        order(g, &mut edges, Some(symbol[0].file));
         let mut files = FxHashSet::default();
-        let places: Vec<_> = edges
+        let mut candidates = Vec::new();
+        for e in edges {
+            if is_test(g, &e) {
+                if files.insert(e.file) {
+                    candidates.push(e);
+                }
+            } else {
+                calls.push(e);
+            }
+        }
+        // Give distinct symbols a first choice before adding a second test file.
+        let name = g.name(symbol[0]);
+        candidates.sort_by_key(|e| {
+            !g.file(e.file)
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .contains(name)
+        });
+        tests.extend(candidates.into_iter().enumerate());
+    }
+    tests.sort_by_key(|(rank, _)| *rank);
+    let places = |edges: &[Edge]| {
+        let mut files = FxHashSet::default();
+        edges
             .iter()
-            .filter(|e| is_test(g, e) == test && files.insert(e.file))
+            .filter(|e| files.insert(e.file))
             .take(2)
             .map(|e| format!("{}:{}", shown(&g.file(e.file).path), e.line))
-            .collect();
-        page.list(label, &places, ", ", page.room().min(240));
+            .collect::<Vec<_>>()
+    };
+    let tests: Vec<_> = tests.into_iter().map(|(_, e)| e).collect();
+    page.list("sample tests:", &places(&tests), ", ", page.room().min(240));
+    order(g, &mut calls, Some(spans[0].id.file));
+    if let Some(needle) = needle {
+        calls.dedup_by_key(|e| (e.file, e.line));
+        matching_lines(engine, &calls, needle, page);
+    } else {
+        page.list("sample calls:", &places(&calls), ", ", page.room().min(240));
+    }
+}
+
+/// Like fixed-string grep restricted to resolved call lines. Never search raw
+/// credentials, follow arbitrary paths or reuse a line from a changed file.
+fn matching_lines(engine: &Engine, calls: &[Edge], needle: &str, page: &mut Page) {
+    const MAX_FILES: usize = 64;
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let mut bytes = 0;
+    let mut found = false;
+    for (i, group) in by_file(calls).enumerate() {
+        if i == MAX_FILES || bytes >= MAX_BYTES {
+            return page.note("call search truncated".into());
+        }
+        let file = group[0].file;
+        let Some(text) = engine.current(file) else {
+            return page.note("call source unavailable".into());
+        };
+        bytes += text.len();
+        let text = crate::secrets::redact(&text);
+        let mut lines = text.lines().enumerate();
+        for edge in group {
+            let Some((_, line)) = lines.find(|(idx, _)| *idx + 1 == edge.line as usize) else {
+                return page.note("call source unavailable".into());
+            };
+            if !line.contains(needle) {
+                continue;
+            }
+            if !found && !page.line("matching non-test call lines:") {
+                return page.note("call lines omitted".into());
+            }
+            found = true;
+            if !page.line(&format!(
+                "{}:{} {}",
+                shown(&engine.graph().file(file).path),
+                edge.line,
+                line.trim()
+            )) {
+                return page.note("call lines omitted".into());
+            }
+        }
+    }
+    if !found {
+        page.note("no matching non-test call lines".into());
     }
 }

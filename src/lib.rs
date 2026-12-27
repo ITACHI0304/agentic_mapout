@@ -112,7 +112,17 @@ impl Engine {
 
     /// Source blocks and a few related locations for an edit.
     pub fn find_edit(&mut self, names: &[String], limit: usize) -> Result<String> {
-        self.settled(|engine| edit::find_edit(engine, names, limit))
+        self.find_edit_matching(names, None, limit)
+    }
+
+    /// Optionally filter the non-test call lines by literal text.
+    pub fn find_edit_matching(
+        &mut self,
+        names: &[String],
+        needle: Option<&str>,
+        limit: usize,
+    ) -> Result<String> {
+        self.settled(|engine| edit::find_edit(engine, names, needle, limit))
     }
 
     /// The same for scripts: an object for one name, a list for several.

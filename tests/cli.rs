@@ -292,3 +292,119 @@ fn edit_rejects_incompatible_output_modes() {
         assert!(text(&out.stderr).contains("--edit"));
     }
 }
+
+#[test]
+fn edit_matches_only_resolved_non_test_call_lines_and_refreshes_locations() {
+    let p = project(
+        "=== lib.py
+def save(**opts): pass
+def load(): pass
+=== app.py
+from lib import save, load
+save(old=True); load()
+save(old=False)
+=== other.py
+def save(**opts): pass
+save(old=True)
+=== tests/test_save.py
+from lib import save
+save(old=True)
+=== tests/test_load.py
+from lib import load
+load()
+",
+    );
+    let args = [
+        "find",
+        "--edit",
+        "lib.py:save",
+        "lib.py:load",
+        "--match",
+        "old=True",
+    ];
+    let answer = text(&run(p.root(), &args).stdout);
+    assert_eq!(
+        answer.matches("app.py:2 save(old=True); load()").count(),
+        1,
+        "{answer}"
+    );
+    assert!(!answer.contains("other.py") && !answer.contains("old=False"));
+    assert!(answer.contains("tests/test_load.py:2") && answer.contains("tests/test_save.py:2"));
+    assert_eq!(answer.matches("old=True").count(), 1);
+    p.write("app.py", "from lib import save\n\n\nsave(old=True)\n");
+    let answer = text(&run(p.root(), &args).stdout);
+    assert!(answer.contains("app.py:4 save(old=True)") && !answer.contains("app.py:2"));
+    assert!(!answer.contains("complete list"));
+}
+
+#[test]
+fn edit_filters_after_redaction_and_bounds_matching_lines() {
+    let p = project(
+        "=== lib.py
+def send(**kw): pass
+send(password='example999private')
+",
+    );
+    let query =
+        |needle: &str| text(&run(p.root(), &["find", "--edit", "send", "--match", needle]).stdout);
+    let answer = query("password");
+    assert!(
+        answer.contains("[redacted]") && !answer.contains("example999"),
+        "{answer}"
+    );
+    assert!(query("example999").contains("no matching non-test call lines"));
+    p.write(
+        "lib.py",
+        format!(
+            "def send(**kw): pass\n{}",
+            "send(data='雪雪雪')\n".repeat(200)
+        ),
+    );
+    let answer = query("data");
+    assert!(answer.contains("call lines omitted"), "{answer}");
+    assert!(mapout::render::tokens(&answer) <= 1500);
+    for args in [
+        &["find", "send", "--match", "x"][..],
+        &["find", "--edit", "send", "--match", " "],
+    ] {
+        assert!(!run(p.root(), args).status.success());
+    }
+}
+
+#[test]
+fn edit_filter_respects_ignore_rules_and_keeps_private_values_out_of_index() {
+    let p = project(
+        "=== .gitignore
+ignored.py
+=== lib.py
+def send(**kw): pass
+=== app.py
+from lib import send
+send(password='example999private')
+=== ignored.py
+from lib import send
+send(password='ignored999private')
+",
+    );
+    #[cfg(unix)]
+    let outside = project(
+        "=== other.py
+from lib import send
+send(password='outside999private')
+",
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.root().join("other.py"), p.root().join("link.py")).unwrap();
+    let out = run(p.root(), &["find", "--edit", "send", "--match", "password"]);
+    assert!(out.status.success());
+    let answer = text(&out.stdout);
+    assert!(
+        answer.contains("app.py:2") && answer.contains("[redacted]"),
+        "{answer}"
+    );
+    assert!(!answer.contains("ignored.py") && !answer.contains("link.py"));
+    let index = std::fs::read(p.root().join(".mapout/index.bin")).unwrap();
+    for data in [out.stdout, out.stderr, index] {
+        assert!(!String::from_utf8_lossy(&data).contains("999private"));
+    }
+}

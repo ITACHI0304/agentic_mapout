@@ -61,6 +61,7 @@ Useful options:
 
 - `--limit N`: most tokens to print. Each answer says what it left out.
 - `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
+- `find --edit --match 'old=True' save` includes lines containing that literal text at resolved non-test calls to `save`.
 - `find --body`: print the source too, with line numbers.
 - `find --guesses`: list uses that only match by name.
 - `find --json`: every use, for scripts.
@@ -71,6 +72,8 @@ For a change across several definitions, try `mapout find --edit save load File.
 Agents get the same four commands as MCP tools from `mapout mcp`.
 
 Only `mapout impact` without a name needs git. Everything else works without it.
+
+For a caller migration, use `--match` when you know the spelling of the old argument. It checks redacted source at call locations outside the displayed definitions. A match applies to the line as a whole, so check which argument it belongs to before editing. Different spacing, continuation lines, uncertain calls and skipped files can hide other uses. Use a scoped search to check those cases. The filter reports when it stops early. Keep secrets out of command arguments, which may appear in shell history.
 
 ## Certain and possible uses
 
@@ -89,7 +92,7 @@ For Python, JavaScript and TypeScript, `complete list` means that every place wh
 
 On seven open source projects in Python, TypeScript, C and C++, mapout found uses more accurately than CodeGraph, and its answers stayed under about 1,000 tokens where a text search gave up to 828,000.
 
-In a whole-task benchmark with ordinary shell tools as the baseline, adding `find` increased total token use by 17.4%. A separate retest with `find --edit` used 22.0% fewer tokens on Django and 19.2% more on Click. All three repetitions per project followed the same pattern. See [bench/RESULTS.md](bench/RESULTS.md) for the setup, cached token counts and limitations.
+Across two multi-file coding tasks, token use varied with the project and the agent's search strategy. In the latest six pairs, agents using one batched mapout lookup used 0.38% more total tokens on Click and 1.53% more on Django. We have no consistent whole-task saving. See [bench/RESULTS.md](bench/RESULTS.md) for all rounds, cached counts and limitations.
 
 ## Development
 

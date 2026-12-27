@@ -54,3 +54,21 @@ The first trials used `6708967`, whose common prompt said “Python 3.13 is on P
 The first treatment asked the agent to use `mapout find` at least once for navigation. The retest asks the treatment agent to start with one `mapout find --edit NAME...` for the definitions it needs. Both arms receive the same instruction to search for missing context and avoid duplicate reads. Both can use ordinary shell tools. Task descriptions, pinned revisions, model and effort are unchanged. Use a build with `find --edit` support for the retest. Keep the two sets of results separate because the checkout, common instructions and treatment all changed.
 
 Use `summary --recount` with the original output directory to rebuild metrics in memory from private event streams. The command checks usage against saved results and preserves grades, timing and files. Without event logs, omit `--recount` to use stored results. The summary can recover wrapper counts from older action breakdowns, but it cannot recover native mapout detections without the logs.
+
+## Filtered call lines and Git comparisons
+
+Both strategies keep the same two tasks and three pairs per project. Both arms are asked to batch independent checks. The control prompts are identical between strategies.
+
+- `--strategy filter` (default) describes `find --edit` and its optional `--match` filter for literal migrations.
+- `--strategy batch` asks the treatment to include one mapout lookup in the first shell call, qualify common names and use ordinary tools for remaining context.
+
+Choose the strategy on the live command above. Each invocation with a new output directory consumes up to 12 sessions. Check the events to see whether the agent used the filter and batched its calls. Compare arms within each round, since agent instructions changed from `a461e34`.
+
+With the clean Click fixture and saved trial directories, measure output size offline.
+
+```sh
+python3.13 -B bench/agent/context.py "$OUT/baseline/click-0-plain/work" \
+  "$PWD/target/release/mapout" "$OUT/runs"
+```
+
+The script counts fixed-string Git grep hits across Python files and within the production directory. It checks the returned caller locations against Python's syntax tree and the displayed lines against the checkout. It also compares Git patches with three versus zero context lines, checking the order and contents of changed lines. This last comparison covers tracked production code only. Use trusted fixtures. The script reports sizes in bytes and never prints the patch or source. Agent token usage comes separately from completed model turns.

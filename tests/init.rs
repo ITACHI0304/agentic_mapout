@@ -187,6 +187,7 @@ fn block_is_short_and_names_every_command() {
             "`find NAME`",
             "`find Class.method`",
             "`find path:line`",
+            "mapout find --edit NAME...",
             "`impact`",
             "`surface`",
             "`?`",

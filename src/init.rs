@@ -28,12 +28,11 @@ const BLOCK_START: &str = "<!-- mapout:start -->";
 const BLOCK_END: &str = "<!-- mapout:end -->";
 /// At most 420 bytes, which is 120 tokens at 3.5 bytes each.
 const BLOCK: &str = "<!-- mapout:start -->
-Use mapout (MCP tools, or `mapout <command>`) before grep or opening files:
-- `map`: first look at a repo
-- `find NAME`, `find Class.method`, `find path:line`: every use with its code, from the current files. A grep adds nothing to a `complete list`
-- `impact`: before and after editing
-- `surface`: ports, routes, env names
-Uses without `?` are proven. Grep for other text.
+mapout (MCP or CLI) checks current files.
+`map` for layout, `impact` for callers, `surface` for routes, ports and env names.
+`find NAME`, `find Class.method`, `find path:line` show uses. Uses without `?` are proven.
+Batch source reads with `mapout find --edit NAME...` (CLI). Skip repeat reads.
+Grep for literal text. Skip duplicate searches after `complete list`.
 <!-- mapout:end -->";
 
 const PLUGIN: &str = "{\n  \"name\": \"mapout\"\n}\n";
