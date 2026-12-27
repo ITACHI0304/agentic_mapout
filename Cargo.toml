@@ -9,7 +9,7 @@ repository = "https://github.com/ITACHI0304/agentic_mapout"
 readme = "README.md"
 keywords = ["mcp", "code-search", "tree-sitter", "agents", "cli"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["bench/", "docs/", ".github/"]
+exclude = ["bench/", "docs/", ".github/", "npm/"]
 
 [dependencies]
 anyhow = "1.0.105"

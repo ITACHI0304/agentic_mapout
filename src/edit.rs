@@ -28,6 +28,7 @@ pub(crate) fn find_edit(
     names: &[String],
     needle: Option<&str>,
     limit: usize,
+    pack: bool,
 ) -> Result<String> {
     if needle.is_some_and(|s| s.trim().is_empty() || s.contains(['\n', '\r'])) {
         bail!("--match needs non-empty single-line text");
@@ -157,7 +158,7 @@ pub(crate) fn find_edit(
         page.note(format!("{} omitted", count(left, "source block")));
     }
     if left == 0 && !partial && seen.len() <= CONTEXT && page.room() >= 64 {
-        examples(engine, &merged, &seen, needle, &mut page);
+        examples(engine, &merged, &seen, needle, &mut page, pack);
     } else if needle.is_some() {
         page.note("call search skipped".into());
     }
@@ -174,6 +175,7 @@ fn examples(
     selected: &FxHashSet<DefId>,
     needle: Option<&str>,
     page: &mut Page,
+    pack: bool,
 ) {
     let g = engine.graph();
     let mut ids: Vec<_> = selected.iter().copied().collect();
@@ -232,7 +234,11 @@ fn examples(
             .collect::<Vec<_>>()
     };
     let tests: Vec<_> = tests.into_iter().map(|(_, e)| e).collect();
-    page.list("sample tests:", &places(&tests), ", ", page.room().min(240));
+    if pack {
+        supporting_lines(engine, spans, &tests, page);
+    } else {
+        page.list("sample tests:", &places(&tests), ", ", page.room().min(240));
+    }
     order(g, &mut calls, Some(spans[0].id.file));
     if let Some(needle) = needle {
         calls.dedup_by_key(|e| (e.file, e.line));
@@ -283,5 +289,79 @@ fn matching_lines(engine: &Engine, calls: &[Edge], needle: &str, page: &mut Page
     }
     if !found {
         page.note("no matching non-test call lines".into());
+    }
+}
+
+/// Only show lines outside requested definitions. Choose one call window per
+/// test file before imports, so import-heavy modules cannot crowd out tests.
+fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut Page) {
+    let g = engine.graph();
+    let covered = |file, line| {
+        spans
+            .iter()
+            .any(|s| s.id.file == file && (s.first..=s.last).contains(&line))
+    };
+    let mut seen = FxHashSet::default();
+    for edge in tests.iter().filter(|e| seen.insert(e.file)).take(2) {
+        let Some(text) = engine.current(edge.file) else {
+            page.note("test source unavailable".into());
+            continue;
+        };
+        let text = crate::secrets::redact(&text);
+        let mut first = edge.line.saturating_sub(5).max(1);
+        let mut last = edge.line + 4;
+        for span in spans.iter().filter(|s| s.id.file == edge.file) {
+            if span.last < edge.line {
+                first = first.max(span.last + 1);
+            }
+            if span.first > edge.line {
+                last = last.min(span.first - 1);
+            }
+        }
+        let label = format!("sample test {}:", shown(&g.file(edge.file).path));
+        let block = format!("{label}{first}\n{}", lines_of(&text, first, last));
+        if (crate::render::cost(&emit(&block)) > 900 || !page.line(&block))
+            && !page.line(&format!("{label}{}", edge.line))
+        {
+            page.note("test locations omitted".into());
+            return;
+        }
+    }
+    let mut seen = FxHashSet::default();
+    for file in spans
+        .iter()
+        .map(|s| s.id.file)
+        .filter(|&f| seen.insert(f))
+        .take(4)
+    {
+        if page.room() < 48 {
+            break;
+        }
+        let Some(text) = engine.current(file) else {
+            page.note("imports unavailable".into());
+            continue;
+        };
+        let text = crate::secrets::redact(&text);
+        let mut imports = Vec::new();
+        for (idx, line) in text.lines().take(48).enumerate() {
+            let n = idx as u32 + 1;
+            if covered(file, n)
+                || tests
+                    .iter()
+                    .any(|e| e.file == file && e.line.abs_diff(n) <= 5)
+            {
+                continue;
+            }
+            if ["from ", "import ", "use ", "#include "]
+                .iter()
+                .any(|p| line.starts_with(p))
+            {
+                imports.push(format!("{n} {line}"));
+            }
+        }
+        if !imports.is_empty() {
+            let label = format!("sample imports {}:", shown(&g.file(file).path));
+            page.list(&label, &imports, "\n", 640);
+        }
     }
 }

@@ -40,6 +40,9 @@ enum Command {
         /// Show source blocks for editing, with a few call and test locations
         #[arg(long, conflicts_with_all = ["body", "guesses", "json"])]
         edit: bool,
+        /// Batch definitions, sample imports and test excerpts in one read
+        #[arg(long, conflicts_with_all = ["edit", "body", "guesses", "json"])]
+        pack: bool,
         /// Show non-test call lines containing this literal text (single line only)
         #[arg(long = "match", requires = "edit", value_name = "TEXT")]
         call_match: Option<String>,
@@ -124,6 +127,12 @@ fn run(cli: Cli) -> Result<String> {
         Command::Map { path, limit } => {
             engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))
         }
+        Command::Find {
+            names,
+            pack: true,
+            limit,
+            ..
+        } => engine.find_pack(&names, limit.limit.unwrap_or(mapout::PACK_LIMIT)),
         Command::Find {
             names,
             edit: true,

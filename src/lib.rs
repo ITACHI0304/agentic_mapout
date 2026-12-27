@@ -10,6 +10,8 @@ pub mod render;
 pub mod secrets;
 
 mod edit;
+/// Estimated tokens for batched source and supporting examples.
+pub const PACK_LIMIT: usize = 2200;
 mod eval;
 mod find;
 mod impact;
@@ -150,7 +152,12 @@ impl Engine {
         needle: Option<&str>,
         limit: usize,
     ) -> Result<String> {
-        self.settled(|engine| edit::find_edit(engine, names, needle, limit))
+        self.settled(|engine| edit::find_edit(engine, names, needle, limit, false))
+    }
+
+    /// Source with a bounded sample of imports and test context.
+    pub fn find_pack(&mut self, names: &[String], limit: usize) -> Result<String> {
+        self.settled(|engine| edit::find_edit(engine, names, None, limit, true))
     }
 
     /// The same for scripts: an object for one name, a list for several.
@@ -203,6 +210,13 @@ impl Engine {
         match tool {
             "map" => self.map(text("path"), budget(MAP_LIMIT)),
             "find" => {
+                if is_set("pack") {
+                    if is_set("body") || is_set("guesses") {
+                        bail!("pack cannot be combined with body or guesses");
+                    }
+                    return self
+                        .find_pack(&[text("name").unwrap_or("").to_owned()], budget(PACK_LIMIT));
+                }
                 let body = is_set("body");
                 let options = FindOptions {
                     body,

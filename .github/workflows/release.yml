@@ -40,12 +40,15 @@ jobs:
           archive="mapout-$TARGET.tar.gz"
           mkdir dist
           tar -czf "dist/$archive" -C "target/$TARGET/release" "mapout$EXE"
+          node npm/pack.mjs "target/$TARGET/release/mapout$EXE" dist "$TARGET"
           cd dist
-          if command -v sha256sum >/dev/null; then
-            sha256sum "$archive" >"$archive.sha256"
-          else
-            shasum -a 256 "$archive" >"$archive.sha256"
-          fi
+          for asset in "$archive" mapout-*.tgz; do
+            if command -v sha256sum >/dev/null; then
+              sha256sum "$asset" >"$asset.sha256"
+            else
+              shasum -a 256 "$asset" >"$asset.sha256"
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mapout-${{ matrix.target }}

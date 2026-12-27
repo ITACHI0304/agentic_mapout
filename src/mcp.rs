@@ -21,10 +21,11 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "find",
-        description: "Definition, callees and uses with code. Pass NAME, Class.method or path:line, separated by spaces. Set body for source or guesses for possible links.",
+        description: "NAME, Class.method or path:line (spaces between names). Uses, body for source, guesses for possible uses, pack for edits with imports and tests.",
         fields: &[
             ("name", "string"),
             ("body", "boolean"),
+            ("pack", "boolean"),
             ("guesses", "boolean"),
         ],
     },

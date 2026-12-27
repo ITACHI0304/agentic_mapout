@@ -457,3 +457,43 @@ def outside(): pass
     let answer = engine.find_edit(&["renamed".into()], 100).unwrap();
     assert!(answer.contains("def renamed()") && !answer.contains("visible"));
 }
+
+#[test]
+fn pack_is_bounded_redacted_and_shared_with_mcp() {
+    let p = project(
+        "=== lib.py
+import math
+def calc(x):
+    return math.sqrt(x)
+=== test_lib.py
+from lib import calc
+def test_calc():
+    token = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz'
+    assert calc(4) == 2
+",
+    );
+    let dir = p.root();
+    let out = run(dir, &["find", "--pack", "calc", "calc"]);
+    let answer = text(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(answer.matches("def calc").count(), 1);
+    assert!(answer.contains("import math"), "{answer}");
+    assert!(answer.contains("assert calc(4)"), "{answer}");
+    assert!(!answer.contains("1234567890"), "{answer}");
+    let mut command = mapout(dir);
+    command.arg("mcp");
+    let replies = session(
+        command,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"calc calc","pack":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find","arguments":{"name":"calc","pack":true,"body":true}}}"#,
+        ],
+    );
+    assert_eq!(replies[0]["result"]["content"][0]["text"], answer);
+    assert_eq!(replies[1]["result"]["isError"], true);
+    let small = run(dir, &["find", "--pack", "calc", "--limit", "50"]);
+    assert!(mapout::render::tokens(&text(&small.stdout)) <= 50);
+    for flag in ["--body", "--edit", "--guesses", "--json"] {
+        assert!(!run(dir, &["find", "--pack", "calc", flag]).status.success());
+    }
+}
