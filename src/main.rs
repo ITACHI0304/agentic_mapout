@@ -37,6 +37,9 @@ enum Command {
         /// Name, Class.method or path:line; several share the limit
         #[arg(required = true, value_name = "NAME")]
         names: Vec<String>,
+        /// Show source blocks for editing, with a few call and test locations
+        #[arg(long, conflicts_with_all = ["body", "guesses", "json"])]
+        edit: bool,
         /// Print the source too
         #[arg(long)]
         body: bool,
@@ -118,6 +121,15 @@ fn run(cli: Cli) -> Result<String> {
         Command::Map { path, limit } => {
             engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))
         }
+        Command::Find {
+            names,
+            edit: true,
+            limit,
+            ..
+        } => engine.find_edit(
+            &names,
+            limit.limit.unwrap_or(FindOptions::default_limit(true)),
+        ),
         Command::Find {
             names, json: true, ..
         } => Ok(engine.find_json(&names)?.to_string() + "\n"),

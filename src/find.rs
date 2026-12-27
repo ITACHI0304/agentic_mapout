@@ -92,7 +92,7 @@ pub fn find(engine: &Engine, names: &[String], options: FindOptions) -> Result<S
 }
 
 /// Names separated by spaces or commas, unless the whole is a place.
-fn split_names(engine: &Engine, names: &[String]) -> Vec<String> {
+pub(crate) fn split_names(engine: &Engine, names: &[String]) -> Vec<String> {
     let split = |names: &String| -> Vec<String> {
         if is_place(engine, names) {
             return vec![names.clone()];

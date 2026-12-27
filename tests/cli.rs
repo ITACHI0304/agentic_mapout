@@ -188,3 +188,107 @@ fn the_server_follows_the_project_that_the_client_names() {
     }
     assert!(!elsewhere.path().join(".mapout").exists());
 }
+
+#[test]
+fn edit_shows_overrides_and_overloads_once() {
+    let p = project(
+        "=== lib.py
+class Base:
+    def save(self):
+        return 1
+class Child(Base):
+    def save(self):
+        return 2
+=== api.py
+from lib import Base
+def call():
+    return Base().save()
+=== tests/test_save.py
+from lib import Base
+def test_save():
+    assert Base().save() == 1
+=== dispatch.cpp
+int pick(int x) { return x; }
+double pick(double x) { return x; }
+",
+    );
+    let out = run(
+        p.root(),
+        &["--root", ".", "find", "--edit", "save", "Base.save", "pick"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let answer = text(&out.stdout);
+    for wanted in [
+        "lib.py:2-3  Base.save\n    def save(self):\n        return 1",
+        "lib.py:5-6  Child.save",
+        "int pick(int x)",
+        "double pick(double x)",
+        "sample tests: tests/test_save.py:3",
+        "sample calls: api.py:3",
+    ] {
+        assert!(answer.contains(wanted), "{wanted}: {answer}");
+    }
+    assert_eq!(answer.matches("def save(").count(), 2);
+    assert_eq!(answer.matches("pick(").count(), 2);
+    assert!(!answer.contains("complete list"));
+}
+
+#[test]
+fn edit_merges_overlaps_preserves_paths_and_redacts_before_truncation() {
+    let p = project(
+        "=== my dir/lib.py
+class Outer:
+    @staticmethod
+    def work():
+        password = 'example999private'
+        return 3
+",
+    );
+    let path = p.root().join("my dir/lib.py");
+    let query = format!("{}:5", path.canonicalize().unwrap().display());
+    let out = run(
+        p.root(),
+        &["--root", ".", "find", "--edit", &query, "Outer", "missing"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let answer = text(&out.stdout);
+    assert_eq!(answer.matches("def work").count(), 1, "{answer}");
+    assert!(
+        answer.contains("my dir/lib.py:1-5") && answer.contains("@staticmethod"),
+        "{answer}"
+    );
+    assert!(
+        answer.contains("unresolved") && answer.contains("[redacted]"),
+        "{answer}"
+    );
+    assert!(!answer.contains("example999"));
+    p.write(
+        "big.py",
+        format!(
+            "def large():\n{}\ndef smaller(): pass\n",
+            "    print('雪雪雪雪')\n".repeat(200)
+        ),
+    );
+    let out = run(
+        p.root(),
+        &[
+            "--root", ".", "find", "--edit", "large", "smaller", "--limit", "50",
+        ],
+    );
+    let answer = text(&out.stdout);
+    assert!(
+        answer.contains("lines omitted") && answer.contains("source block omitted"),
+        "{answer}"
+    );
+    assert!(mapout::render::tokens(&answer) <= 50, "{answer}");
+}
+
+#[test]
+fn edit_rejects_incompatible_output_modes() {
+    let p = small();
+    for flag in ["--body", "--json", "--guesses"] {
+        let out = run(&p.root().join("my app"), &["find", "one", "--edit", flag]);
+        assert!(!out.status.success());
+        assert!(text(&out.stderr).contains("--edit"));
+    }
+}

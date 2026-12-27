@@ -166,7 +166,7 @@ impl Reach {
     }
 }
 
-fn is_test(g: &Graph, edge: &Edge) -> bool {
+pub(crate) fn is_test(g: &Graph, edge: &Edge) -> bool {
     let facts = g.file(edge.file);
     let parent = |def: &u32| facts.defs[*def as usize].parent;
     let mut around = std::iter::successors(edge.from, parent);

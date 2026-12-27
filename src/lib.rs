@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod render;
 pub mod secrets;
 
+mod edit;
 mod eval;
 mod find;
 mod impact;
@@ -107,6 +108,11 @@ impl Engine {
 
     pub fn find_all(&mut self, names: &[String], options: FindOptions) -> Result<String> {
         self.settled(|engine| find::find(engine, names, options))
+    }
+
+    /// Source blocks and a few related locations for an edit.
+    pub fn find_edit(&mut self, names: &[String], limit: usize) -> Result<String> {
+        self.settled(|engine| edit::find_edit(engine, names, limit))
     }
 
     /// The same for scripts: an object for one name, a list for several.

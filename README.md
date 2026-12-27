@@ -60,10 +60,13 @@ Names can be written as `get`, `Store.get`, `src/store.py:get` or `src/store.py:
 Useful options:
 
 - `--limit N`: most tokens to print. Each answer says what it left out.
+- `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
 - `find --body`: print the source too, with line numbers.
 - `find --guesses`: list uses that only match by name.
 - `find --json`: every use, for scripts.
 - `impact --base main`: compare with where your branch left `main`.
+
+For a change across several definitions, try `mapout find --edit save load File.close`. An unqualified name includes matching overrides, overloads and unrelated definitions of the same name. Qualify a name or give a file and line to narrow the results. Overlapping source appears once. The default budget is 1,500 estimated tokens across up to 32 names and 32 source blocks. The answer marks omitted source. Use regular `find` to inspect references. The edit view is read-only and cannot be combined with `--body`, `--guesses` or `--json`.
 
 Agents get the same four commands as MCP tools from `mapout mcp`.
 
