@@ -10,7 +10,16 @@ case "$(uname -s)-$(uname -m)" in
 esac
 here=$PWD
 work=$(mktemp -d)
-trap 'kill "${server:-}" 2>/dev/null || true; rm -rf "$work"' EXIT
+cleanup() {
+    # Windows keeps working directories locked until their users exit.
+    cd "$here" || return 0
+    if [ -n "${server:-}" ]; then
+        kill "$server" 2>/dev/null || true
+        wait "$server" 2>/dev/null || true
+    fi
+    rm -rf "$work" || true
+}
+trap cleanup EXIT
 mkdir "$work/served" "$work/a project"
 cp "target/debug/mapout$exe" "$work/"
 cd "$work/served"
@@ -18,7 +27,8 @@ tar -czf "mapout-$target.tar.gz" -C .. "mapout$exe"
 if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
 $sum "mapout-$target.tar.gz" >"mapout-$target.tar.gz.sha256"
 python=$(command -v python3 || command -v python)
-"$python" -m http.server 8731 --bind 127.0.0.1 >/dev/null 2>&1 &
+cd "$here"
+"$python" -m http.server 8731 --bind 127.0.0.1 --directory "$work/served" >/dev/null 2>&1 &
 server=$!
 sleep 2
 
