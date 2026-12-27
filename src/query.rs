@@ -29,9 +29,17 @@ pub fn look_up(engine: &Engine, query: &str) -> Result<Lookup> {
         let Some(rest) = rest else {
             return Ok(Lookup::File(path));
         };
+        let skipped = g.file_at(&path).and_then(|f| g.file(f).skipped);
         let number = rest.split(':').next().and_then(|n| n.parse::<u32>().ok());
         if let Some(line) = number {
             let Some(id) = engine.definition_around(&path, line) else {
+                if let Some(reason) = skipped {
+                    bail!(
+                        "no symbol at {}:{line}; not indexed ({})",
+                        shown(&path),
+                        reason.label()
+                    );
+                }
                 bail!("no symbol at {}:{line}", shown(&path));
             };
             let mut symbol = g.same_symbol(id);
@@ -44,6 +52,13 @@ pub fn look_up(engine: &Engine, query: &str) -> Result<Lookup> {
         let mut found = named(g, rest);
         found.retain(|s| s.iter().any(|d| g.file(d.file).path == path));
         if found.is_empty() {
+            if let Some(reason) = skipped {
+                bail!(
+                    "no `{rest}` in {}; not indexed ({})",
+                    shown(&path),
+                    reason.label()
+                );
+            }
             bail!("no `{rest}` in {}", shown(&path));
         }
         return Ok(Lookup::Symbols(found));
@@ -137,16 +152,19 @@ fn unknown(engine: &Engine, query: &str) -> String {
         let places: Vec<String> = close.iter().map(|id| place(g, *id)).collect();
         text += &format!("; close: {}", places.join(", "));
     }
-    let uses = g.files.iter().filter_map(|f| {
-        let sym = f.strings.find(name)?;
-        let used = f.refs.iter().find(|r| r.name == sym)?;
-        Some(format!("{}:{}", shown(&f.path), used.line))
-    });
-    let uses: Vec<String> = uses.take(3).collect();
-    if !uses.is_empty() {
-        text += &format!("; used but not defined here: {}", uses.join(", "));
+    if wanted.len() <= 1 {
+        let uses = g.files.iter().filter_map(|f| {
+            let sym = f.strings.find(name)?;
+            let used = f.refs.iter().find(|r| r.name == sym)?;
+            Some(format!("{}:{}", shown(&f.path), used.line))
+        });
+        let uses: Vec<String> = uses.take(3).collect();
+        if !uses.is_empty() {
+            text += &format!("; used but not defined here: {}", uses.join(", "));
+        }
     }
-    if let Some(note) = engine.skipped_mentioning(name) {
+    let needle = if wanted.len() <= 1 { name } else { query };
+    if let Some(note) = engine.skipped_mentioning(needle) {
         text += &format!("; {note}");
     }
     text += &match close.first() {

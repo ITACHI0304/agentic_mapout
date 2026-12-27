@@ -180,12 +180,14 @@ impl Engine {
     /// A path as the index has it, from one that may be absolute.
     fn relative(&self, path: &str) -> String {
         let root = self.root.to_string_lossy();
-        let inner = path
-            .strip_prefix(&*root)
-            .filter(|p| p.is_empty() || p.starts_with('/'));
-        let path = inner.map_or(path, |p| p.trim_start_matches('/'));
-        let path = path.trim_start_matches("./").trim_end_matches('/');
-        if path == "." { "" } else { path }.to_string()
+        // On Unix a backslash can be part of a real file name.
+        if cfg!(unix) && path.contains('\\') {
+            let literal = strip_root(&root, path);
+            if self.graph.file_at(literal).is_some() || self.graph.dir_at(literal).is_some() {
+                return literal.to_string();
+            }
+        }
+        relative_to(&root, path)
     }
 
     /// Current text of a file in the project.
@@ -230,7 +232,10 @@ impl Engine {
 
     /// The definition named on a line, else the innermost one around it.
     pub fn definition_around(&self, path: &str, line: u32) -> Option<DefId> {
-        let file = self.graph.file_at(path)?;
+        let file = self
+            .graph
+            .file_at(path)
+            .or_else(|| self.graph.file_at(&self.relative(path)))?;
         let facts = self.graph.file(file);
         let around = facts.defs.iter().enumerate().filter(|(_, d)| {
             let is_here = d.line == line || (d.start_line..=d.end_line).contains(&line);
@@ -262,5 +267,56 @@ impl mcp::Tools for Engine {
             Ok(text) => Ok(render::emit(&text)),
             Err(error) => bail!(render::emit(&format!("{error:#}"))),
         }
+    }
+}
+
+/// Strips Windows verbatim prefixes and normalises separators to `/`.
+fn normalize_path(path: &str) -> String {
+    let path = path
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!("//{rest}"))
+        .unwrap_or_else(|| path.strip_prefix(r"\\?\").unwrap_or(path).to_string());
+    path.replace('\\', "/")
+}
+
+fn relative_to(root: &str, path: &str) -> String {
+    if !root.contains('\\') && !path.contains('\\') {
+        return strip_root(root, path).to_string();
+    }
+    strip_root(&normalize_path(root), &normalize_path(path)).to_string()
+}
+
+fn strip_root<'a>(root: &str, path: &'a str) -> &'a str {
+    let root = root.trim_end_matches('/');
+    let inner = path
+        .strip_prefix(root)
+        .filter(|p| p.is_empty() || p.starts_with('/'));
+    let path = inner.map_or(path, |p| p.trim_start_matches('/'));
+    let path = path.trim_start_matches("./").trim_end_matches('/');
+    if path == "." { "" } else { path }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relative_to;
+
+    #[test]
+    fn windows_prefixes_and_separators_are_normalised() {
+        let root = r"\\?\C:\Users\dev\repo";
+        assert_eq!(
+            relative_to(root, r"C:\Users\dev\repo\src\store.py"),
+            "src/store.py"
+        );
+        assert_eq!(
+            relative_to(root, r"\\?\C:\Users\dev\repo\src\store.py"),
+            "src/store.py"
+        );
+        assert_eq!(relative_to(root, r"src\store.py"), "src/store.py");
+        assert_eq!(relative_to(root, r".\src\store.py"), "src/store.py");
+        assert_eq!(
+            relative_to(r"\\?\UNC\srv\share\repo", r"\\srv\share\repo\src\a.py"),
+            "src/a.py"
+        );
+        assert_eq!(relative_to("/tmp/repo", "/tmp/repo/src/a.py"), "src/a.py");
     }
 }

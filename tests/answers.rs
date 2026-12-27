@@ -1136,3 +1136,88 @@ fn completeness_is_only_claimed_where_it_was_checked() {
     );
     assert!(is_complete("=== a.js\nfunction make() {}\nmake()\n", "make").0);
 }
+
+#[test]
+fn find_and_impact_accept_absolute_and_windows_style_paths() {
+    let p = project("=== src/a b.py\ndef run():\n    return 1\ndef caller(): return run()\n");
+    let mut engine = p.engine();
+    let path = engine.root().join("src/a b.py");
+    let absolute = path.to_str().unwrap();
+    for name in [format!("{absolute}:2:5"), r".\src\a b.py:run".to_string()] {
+        let answer = find(&p, &name, 500);
+        assert!(answer.contains("caller"), "{answer}");
+        let impact = engine.impact(Some(&name), None, 500).unwrap();
+        assert!(impact.contains("caller"), "{impact}");
+    }
+    assert_eq!(engine.references(absolute, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn failed_qualified_lookup_does_not_attribute_unrelated_calls() {
+    let p = project("=== src.py\ndef caller(item): item.upload()\n");
+    let failure = |name| {
+        p.engine()
+            .impact(Some(name), None, 500)
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(failure("upload").contains("used but not defined here"));
+    assert!(!failure("Missing.upload").contains("used but not defined here"));
+}
+
+#[test]
+fn skipped_changes_are_not_removed_symbols() {
+    let p = project("=== lib.js\nfunction keep() { return 1; }\n");
+    p.git(&["init", "-q"]);
+    p.commit();
+    p.write("lib.js", "function keep(){return 2;}".repeat(2000));
+    let answer = impact(&p);
+    assert!(
+        answer.contains("lib.js (not indexed: minified)"),
+        "{answer}"
+    );
+    assert!(!answer.contains("removed"), "{answer}");
+    for query in ["lib.js:1", "lib.js:keep"] {
+        let error = p
+            .engine()
+            .impact(Some(query), None, 500)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not indexed (minified)"), "{error}");
+    }
+}
+
+#[test]
+fn mixed_find_errors_respect_unicode_budget() {
+    let p = project("=== a.py\ndef ok(): pass\n");
+    let query = format!("ok {}", "雪".repeat(250));
+    let answer = find(&p, &query, 150);
+    assert!(answer.contains("no symbol named"), "{answer}");
+    assert!(tokens(&answer) <= 150, "{answer}");
+}
+
+#[cfg(unix)]
+#[test]
+fn literal_backslash_file_wins_over_normalized_path() {
+    let p = project("=== src/a.py\ndef nested(): pass\n");
+    p.write(r"src\a.py", "def literal(): pass\n");
+    assert!(find(&p, r"src\a.py:1", 300).starts_with("literal "));
+}
+
+#[test]
+fn unicode_routes_fit_the_shared_token_estimate() {
+    let p = project("=== app.py\nfrom flask import Flask\napp = Flask(__name__)\n");
+    let mut code = p.read("app.py");
+    for i in 0..20 {
+        code.push_str(&format!(
+            "@app.get('/雪雪雪雪雪雪/{i}')\ndef handler{i}(): pass\n"
+        ));
+    }
+    p.write("app.py", code);
+    let answer = p.engine().surface(70).unwrap();
+    assert!(
+        answer.contains("雪") && answer.contains("omitted"),
+        "{answer}"
+    );
+    assert!(tokens(&answer) <= 70, "{answer}");
+}

@@ -233,6 +233,17 @@ pub fn of_changes(engine: &Engine, base: Option<&str>, limit: usize) -> Result<S
     let mut touched = Vec::new();
     let mut others: Vec<String> = Vec::new();
     for change in &diff.changes {
+        // A skipped file still exists. An unavailable new version is not a deletion.
+        if change.status != Status::Deleted
+            && let Some(reason) = g.file_at(&change.path).and_then(|f| g.file(f).skipped)
+        {
+            let mut path = shown(&change.path).into_owned();
+            if let Some(old) = &change.old_path {
+                path += &format!(" (was {})", shown(old));
+            }
+            others.push(format!("{path} (not indexed: {})", reason.label()));
+            continue;
+        }
         let before = touched.len();
         compare(engine, change, diff.base.as_deref(), &mut touched);
         if touched.len() == before || change.status == Status::Renamed {
@@ -323,11 +334,12 @@ fn add_touched(
         Touch::Body => format!("body changed: {at}"),
         Touch::Added => format!("added {at}"),
     };
-    if head.len() > room || !page.line(&head) {
+    let size = cost(&head);
+    if size > room || !page.line(&head) {
         return false;
     }
     // Leave something for the symbols still to come.
-    let share = (room - head.len()) / remaining.min(6);
+    let share = (room - size) / remaining.min(6);
     let old_name = match &t.touch {
         Touch::Removed => Some(&t.name),
         Touch::Renamed { was } => Some(was),

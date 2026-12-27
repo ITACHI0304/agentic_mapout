@@ -4,7 +4,7 @@ use crate::{
     facts::*,
     graph::{Graph, Place},
     lang::is_test_path,
-    render::{emit, shown},
+    render::{cost, emit, shown},
     secrets::is_env_file,
     store::read_text,
 };
@@ -92,7 +92,8 @@ fn render(
     let reserve = note(left).len();
     for (i, file) in warnings.iter().enumerate() {
         let line = emit(&format!("{}: could not be fully read\n", shown(file)));
-        if line.len() + reserve + if i + 1 < warnings.len() { 36 } else { 0 } > room {
+        let size = cost(&line);
+        if size + reserve + if i + 1 < warnings.len() { 36 } else { 0 } > room {
             let summary = format!("{} files could not be fully read\n", warnings.len() - i);
             if summary.len() <= room {
                 out.push_str(&summary);
@@ -100,15 +101,16 @@ fn render(
             }
             break;
         }
-        room -= line.len();
+        room -= size;
         out.push_str(&line);
     }
     let mut parts = [String::new(), String::new(), String::new()];
+    let mut spent = [0; 3];
     let mut last = [""; 3];
     let mut width = 0;
     while let Some(i) = (0..3)
         .filter(|&i| rows[i].len() > 0)
-        .min_by_key(|&i| parts[i].len())
+        .min_by_key(|&i| spent[i])
     {
         let Some((file, row)) = rows[i].next() else {
             break;
@@ -141,10 +143,11 @@ fn render(
         let extra = emit(&extra);
         let mut after = left;
         after[i] -= 1;
-        let cost = extra.len() + usize::from(i == 2 && parts[i].is_empty());
-        if cost + note(after).len() <= room {
+        let size = cost(&extra) + usize::from(i == 2 && parts[i].is_empty());
+        if size + note(after).len() <= room {
             parts[i].push_str(&extra);
-            room -= cost;
+            room -= size;
+            spent[i] += size;
             left = after;
             last[i] = file;
         } else {

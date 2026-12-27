@@ -75,7 +75,13 @@ pub fn find(engine: &Engine, names: &[String], options: FindOptions) -> Result<S
                 is_known.set(true);
                 emit(&text)
             }
-            Err(error) => format!("{}\n", cut(&format!("{error:#}"), limit * 7 / 2 - 1)),
+            Err(error) => format!(
+                "{}\n",
+                cut_cost(
+                    &emit(&format!("{error:#}")),
+                    (limit.saturating_mul(7) / 2).saturating_sub(1)
+                )
+            ),
         }
     });
     let out = texts.join("\n") + &note;
@@ -181,12 +187,12 @@ fn main_and_others(
         .collect();
     others.remove(main);
     others.sort_by_key(|(_, n)| usize::MAX - n);
-    let most = options.limit * 7 / 2 / 4;
+    let most = options.limit.saturating_mul(7) / 8;
     let mut tail = String::new();
     let mut left = 0;
     for (symbol, n) in &others {
         let line = format!("other: {}, {}\n", place(g, symbol[0]), count(*n, "use"));
-        match left == 0 && tail.len() + line.len() <= most {
+        match left == 0 && cost(&tail) + cost(&line) <= most {
             true => tail += &line,
             false => left += 1,
         }
@@ -335,7 +341,7 @@ fn describe(engine: &Engine, subject: &Subject, options: FindOptions) -> String 
         false => Vec::new(),
     };
     // A few uses less are a fair price for what the symbol itself calls.
-    let length = callees.iter().map(|c| c.len() + 2).sum::<usize>() + 8;
+    let length = callees.iter().map(|c| cost(c) + 2).sum::<usize>() + 8;
     let kept = if callees.is_empty() {
         0
     } else {
@@ -602,7 +608,7 @@ fn is_exact(edge: &Edge) -> bool {
 }
 
 fn alias_length(g: &Graph, alias: &Alias) -> usize {
-    let title = place(g, alias.symbol[0]).len() + 40;
+    let title = cost(&place(g, alias.symbol[0])) + 40;
     title + uses_length(g, &alias.uses, "", Detail::NoTestNames)
 }
 
@@ -675,7 +681,7 @@ fn add_with_code_only(
         return uses.is_empty();
     }
     let text = uses_with_code(engine, uses, mark, name).map(|t| emit(&t));
-    text.is_some_and(|t| t.len() <= room && page.line(t.trim_end()))
+    text.is_some_and(|t| cost(&t) <= room && page.line(t.trim_end()))
 }
 
 /// Says what the other places with this name are, or that there are none.
@@ -734,7 +740,7 @@ fn add_mentions(
         let code = uses_with_code(engine, &edges, "", name).filter(|_| edges.len() <= UNLINKED);
         let code = code.map(|c| format!("not linked:\n{}", c.trim_end()));
         let room = page.room().saturating_sub(reserve);
-        match code.filter(|c| c.len() <= room) {
+        match code.filter(|c| cost(c) <= room) {
             Some(code) => {
                 page.line(&code);
             }

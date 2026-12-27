@@ -134,7 +134,7 @@ pub fn map(engine: &Engine, path: Option<&str>, limit: usize) -> Result<String> 
     let (mut lo, mut hi) = (0, ids.len());
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        match listing(g, ranks, &ids[..mid]).len() <= room {
+        match cost(&listing(g, ranks, &ids[..mid])) <= room {
             true => lo = mid,
             false => hi = mid - 1,
         }

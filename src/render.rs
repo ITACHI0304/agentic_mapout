@@ -36,9 +36,16 @@ pub fn emit(text: &str) -> String {
     out
 }
 
+/// Effective length in ASCII-equivalent bytes: non-ASCII bytes cost more
+/// tokens per byte than ASCII.
+pub(crate) fn cost(text: &str) -> usize {
+    text.len()
+        .saturating_add(text.bytes().filter(|b| !b.is_ascii()).count())
+}
+
 /// Rough number of tokens in a text.
 pub fn tokens(text: &str) -> usize {
-    (text.len() * 2).div_ceil(7)
+    cost(text).saturating_mul(2).div_ceil(7)
 }
 
 /// A path as shown in answers, always on one line.
@@ -69,9 +76,31 @@ pub fn cut(text: &str, bytes: usize) -> Cow<'_, str> {
     format!("{}…", &text[..end]).into()
 }
 
+/// The start of a text within `budget` weighted bytes, ending in `…` if cut.
+pub(crate) fn cut_cost(text: &str, budget: usize) -> Cow<'_, str> {
+    let text = redact(text);
+    if cost(&text) <= budget {
+        return text;
+    }
+    let suffix = if budget >= cost("…") { "…" } else { "" };
+    let max = budget - cost(suffix);
+    let mut used = 0;
+    let mut end = 0;
+    for (at, c) in text.char_indices() {
+        let next = used + if c.is_ascii() { 1 } else { c.len_utf8() * 2 };
+        if next > max {
+            break;
+        }
+        used = next;
+        end = at + c.len_utf8();
+    }
+    format!("{}{suffix}", &text[..end]).into()
+}
+
 /// An answer that never grows past its limit.
 pub struct Page {
     text: String,
+    used: usize,
     limit: usize,
     notes: Vec<String>,
 }
@@ -80,23 +109,26 @@ impl Page {
     pub fn new(tokens: usize) -> Page {
         Page {
             text: String::new(),
+            used: 0,
             limit: tokens.max(MIN_LIMIT).saturating_mul(7) / 2,
             notes: Vec::new(),
         }
     }
 
-    /// Bytes that a further line may take.
+    /// Weighted bytes that a further line may take.
     pub fn room(&self) -> usize {
-        (self.limit - NOTE).saturating_sub(self.text.len() + 1)
+        (self.limit - NOTE).saturating_sub(self.used + 1)
     }
 
     /// Adds a line if it fits.
     pub fn line(&mut self, line: &str) -> bool {
         let line = emit(line);
-        let fits = line.len() <= self.room();
+        let size = cost(&line);
+        let fits = size <= self.room();
         if fits {
             self.text.push_str(&line);
             self.text.push('\n');
+            self.used = self.used.saturating_add(size + 1);
         }
         fits
     }
@@ -104,7 +136,7 @@ impl Page {
     /// Adds a line, cut short if it has to be.
     pub fn head(&mut self, line: &str) {
         let line = emit(line);
-        let line = cut(&line, self.room().max(8)).into_owned();
+        let line = cut_cost(&line, self.room().max(8)).into_owned();
         self.line(&line);
     }
 
@@ -113,15 +145,23 @@ impl Page {
     pub fn list(&mut self, label: &str, parts: &[String], separator: &str, bytes: usize) -> usize {
         let bytes = bytes.min(self.room());
         let mut line = label.to_string();
+        let mut size = cost(&line);
+        let sep = cost(separator);
         let mut used = 0;
         for part in parts {
-            let gap = if used == 0 { " " } else { separator };
+            let (gap, gap_size) = if used == 0 {
+                (" ", 1)
+            } else {
+                (separator, sep)
+            };
             let part = emit(part);
-            if line.len() + gap.len() + part.len() > bytes {
+            let part_size = cost(&part);
+            if size + gap_size + part_size > bytes {
                 break;
             }
             line.push_str(gap);
             line.push_str(&part);
+            size += gap_size + part_size;
             used += 1;
         }
         if used > 0 && !self.line(&line) {
@@ -139,15 +179,15 @@ impl Page {
         let mut out = emit(&self.text);
         if !self.notes.is_empty() {
             let notes = emit(&self.notes.join("; "));
-            let room = self.limit.saturating_sub(out.len() + 1);
-            out.push_str(&cut(&notes, room.max(NOTE - 1)));
+            let room = self.limit.saturating_sub(cost(&out) + 1);
+            out.push_str(&cut_cost(&notes, room.max(NOTE - 1)));
             out.push('\n');
         }
-        while out.len() > self.limit {
+        while cost(&out) > self.limit {
             // Only when removing credentials made the text longer.
             let end = out.trim_end().rfind('\n').map_or(0, |at| at + 1);
             if end == 0 {
-                return cut(&out, self.limit).into_owned();
+                return cut_cost(&out, self.limit).into_owned();
             }
             out.truncate(end);
         }
@@ -307,14 +347,14 @@ fn file_line(
     (format!("{mark}{}:", shown(path)), uses)
 }
 
-/// Bytes that [`add_uses`] needs for everything.
+/// Weighted bytes that [`add_uses`] needs for everything.
 pub fn uses_length(g: &Graph, edges: &[Edge], mark: &str, detail: Detail) -> usize {
     let length = |group| {
         let (label, uses) = file_line(g, group, mark, detail);
-        label.len()
+        cost(&label)
             + uses
                 .iter()
-                .map(|(text, _)| emit(text).len() + 2)
+                .map(|(text, _)| cost(&emit(text)) + 2)
                 .sum::<usize>()
     };
     by_file(edges).map(length).sum()
@@ -486,5 +526,20 @@ mod tests {
             assert!(tokens(&text) <= limit, "{} > {limit}", tokens(&text));
             assert!(text.ends_with(&format!("+{left} lines\n")));
         }
+    }
+
+    #[test]
+    fn non_ascii_text_costs_more_tokens_per_byte() {
+        let ascii = "a".repeat(120);
+        let latin = "é".repeat(60);
+        let cjk = "雪".repeat(40);
+        assert_eq!(ascii.len(), latin.len());
+        assert_eq!(ascii.len(), cjk.len());
+        assert!(tokens(&latin) > tokens(&ascii));
+        assert!(tokens(&cjk) > tokens(&ascii));
+        let mut page = Page::new(50);
+        page.head(&"雪".repeat(300));
+        let text = page.finish();
+        assert!(tokens(&text) <= 50, "{} > 50", tokens(&text));
     }
 }
