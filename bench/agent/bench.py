@@ -23,7 +23,7 @@ TASKS = {
     "click": """Extend click.echo and click.secho with keyword-only end: str | None = None and flush: bool = True. Preserve existing positional parameters. None keeps nl behavior. Any string (including empty) overrides nl. Append it outside styling, encoded as UTF-8 for bytes and bytearray. Preserve ANSI handling and stream selection. Disable all explicit flush calls when flush=False, including empty output and writes through a binary buffer. Preserve default flushing. Migrate every literal nl=False echo call in src/click to end="". Update the public docstrings and add regression tests.""",
     "django": """Add keyword-only limit=None to Django File.chunks and multiple_chunks and their upload overrides. A nonnegative integer caps total bytes (characters for text) from the beginning, without reading past the limit. Zero yields no chunks, negative raises ValueError, None preserves behavior including empty uploads. multiple_chunks must account for the cap. In-memory uploads stay single-chunk. Add File.iter_lines(chunk_size=None, *, limit=None) preserving current newline semantics, including CRLF split over chunks and final partial lines. Share the implementation with normal iteration, keeping legacy subclasses with chunks(self) working. Document the APIs and add regression tests.""",
 }
-COMMON = """ Work only within this checkout. Use shell tools and local files. No network, installs, commits or subagents. Python 3.13 is on PATH as python3. No pytest or external dependencies are available, so run focused stdlib checks directly. Give a short summary."""
+COMMON = """ Work only within this checkout. Use shell tools and local files. No network, installs, commits or subagents. Run Python 3.13 as python3.13 on PATH. No pytest or external dependencies are available, so run focused stdlib checks directly. Give a short summary."""
 HINT = """ Use mapout find <name> (qualified names work) for navigation at least once. mapout map [path] and mapout impact <name> are also available. Other shell tools are allowed."""
 MODEL = "gpt-6.3-astra"
 
@@ -41,7 +41,9 @@ def plan():
 def parse(data):
     usage = []
     counts = Counter()
-    mo = 0
+    commands = 0
+    wrapper_mapout = 0
+    nested_mapout = 0
     for line in data.splitlines():
         if not line.strip():
             continue
@@ -54,10 +56,26 @@ def parse(data):
         kind = item["type"]
         if kind not in ("agent_message", "reasoning", "todo_list", "plan"):
             counts[kind] += 1
-        if re.search(
+        if kind == "command_execution" and re.search(
             r"\bmapout\s+(find|map|surface|impact)\b", item.get("command", "")
         ):
-            mo += 1
+            commands += 1
+        tool = item.get("tool", "")
+        if isinstance(tool, str) and re.fullmatch(
+            r"(?:mcp(?:__|[.:]))?mapout(?:__|[.:/])(find|map|surface|impact)", tool
+        ):
+            wrapper_mapout += int(kind == "tool_call")
+            nested_mapout += int(kind == "mcp_tool_call")
+        elif (
+            kind == "mcp_tool_call"
+            and item.get("server") == "mapout"
+            and tool in ("find", "map", "surface", "impact")
+        ):
+            nested_mapout += 1
+    # Recent CLIs emit both the model call and one or more child actions.
+    # Older streams expose just actions, so retain that proxy when necessary.
+    wrappers = counts.pop("tool_call", 0)
+    tools = wrapper_mapout or nested_mapout
     if len(usage) != 1:
         raise ValueError("Missing or ambiguous turn usage")
     u = usage[0]
@@ -68,9 +86,12 @@ def parse(data):
         "usage": u,
         "tokens": u["input_tokens"] + u["output_tokens"],
         "uncached_input": u["input_tokens"] - cached,
-        "calls": sum(counts.values()),
+        "calls": wrappers or sum(counts.values()),
+        "call_source": "tool_call" if wrappers else "legacy_actions",
         "actions": dict(counts),
-        "mapout_commands": mo,
+        "mapout_commands": commands,
+        "mapout_tools": tools,
+        "mapout_detected": bool(commands or tools),
     }
 
 
@@ -103,7 +124,7 @@ def grade(py, root, task, env):
     (root.parent / "checks.log").write_bytes(p.stdout + p.stderr)
     changes = []
     for cmd in (
-        ["diff", "--name-only"],
+        ["diff", "HEAD", "--name-only"],
         ["ls-files", "--others", "--exclude-standard"],
     ):
         changes.extend(
@@ -128,11 +149,35 @@ def checkout(repo, root, pin, env):
         sp.run(["tar", "-xf", "-"], stdin=proc.stdout, cwd=root, env=env, check=True)
         if proc.wait() != 0:
             raise RuntimeError("git archive failed")
-    for cmd in [["git", "init", "-q"], ["git", "add", "-f", "."]]:
-        sp.run(cmd, cwd=root, env=env, check=True)
+
+    # Keep source paths, author details and local Git hooks out of the fixture.
+    def git(*args):
+        return sp.check_output(
+            [
+                "git",
+                "-c",
+                f"core.hooksPath={os.devnull}",
+                "-c",
+                "user.name=Benchmark Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                *args,
+            ],
+            cwd=root,
+            env=env,
+            text=True,
+        ).strip()
+
+    git("init", "-q", "--template=")
+    git("add", "-f", ".")
+    tree = git("write-tree")
+    commit = git("commit-tree", tree, "-m", f"Baseline for {pin}")
+    git("update-ref", "HEAD", commit)
+    if git("status", "--porcelain"):
+        raise RuntimeError("Trial checkout did not start clean")
 
 
-def summary(dest):
+def summary(dest, recount=False):
     rows = {}
     for job in plan():
         path = dest / "{}-{}-{}".format(*job) / "result.json"
@@ -142,6 +187,14 @@ def summary(dest):
         row = json.loads(path.read_text())
         if (row["task"], row["rep"], row["arm"]) != job:
             raise ValueError("Mismatched trial identifier")
+        if recount:
+            metrics = parse(path.with_name("events.jsonl").read_bytes())
+            if row["tokens"] != metrics["tokens"] or row["usage"] != metrics["usage"]:
+                raise ValueError(f"Saved usage disagrees with the turn for {job}")
+            row.update(metrics)
+        elif "call_source" not in row and row.get("actions", {}).get("tool_call"):
+            row["calls"] = row["actions"].pop("tool_call")
+            row["call_source"] = "saved_tool_call"
         print(json.dumps(row))
         rows[job] = row
     for task in PINS:
@@ -156,7 +209,10 @@ def summary(dest):
                     "passed",
                     sum(r["passed"] for r in runs),
                     "mapout detected",
-                    sum(bool(r["mapout_commands"]) for r in runs),
+                    sum(
+                        bool(r["mapout_commands"] or r.get("mapout_tools"))
+                        for r in runs
+                    ),
                 )
         pairs = []
         for rep in range(1, REPS + 1):
@@ -191,12 +247,19 @@ def main():
         action="store_true",
         help="authorize up to 12 Codex sessions using the signed-in ChatGPT account",
     )
+    a.add_argument(
+        "--recount",
+        action="store_true",
+        help="summary only: reparse private events.jsonl without changing results",
+    )
     args = a.parse_args()
+    if args.recount and args.mode != "summary":
+        a.error("--recount is for summary only")
     dest = args.folder.resolve()
     if args.mode == "summary":
         if not dest.is_dir():
             a.error("No such result directory")
-        summary(dest)
+        summary(dest, args.recount)
         return
     live = args.mode == "run"
     if live and not args.use_chatgpt_allowance:
@@ -215,6 +278,9 @@ def main():
         )
     py = Path(sys.executable)
     env = shell_env(py)
+    python = shutil.which("python3.13", path=env["PATH"])
+    if not python or not py.samefile(python):
+        a.error("Run with python3.13 available beside the interpreter")
     for task, pin in PINS.items():
         repo = args.repos.resolve() / task
         if (

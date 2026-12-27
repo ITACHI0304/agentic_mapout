@@ -4,7 +4,7 @@ Each task runs three times with ordinary shell tools and three times with the sa
 
 ## Offline preparation
 
-Use a Unix host with Git, tar, rg and CPython 3.13. Ensure the interpreter directory includes a `python3` executable. Use an environment without pytest or project dependencies to match the prompts. Build mapout with `cargo build --release` before a live run. Set `REPOS` to a directory containing trusted checkouts with these HEADs. Each trial extracts a fresh Git archive of the pinned revision, ignoring local changes.
+Use a Unix host with Git, tar, rg and CPython 3.13. Ensure the interpreter directory includes a `python3.13` executable. Use an environment without pytest or project dependencies to match the prompts. Build mapout with `cargo build --release` before a live run. Set `REPOS` to a directory containing trusted checkouts with these HEADs. Each trial extracts a fresh Git archive of the pinned revision, ignoring local changes.
 
 | Directory | Repository | Commit |
 |---|---|---|
@@ -19,7 +19,7 @@ python3.13 -B -m unittest discover -s bench/agent
 python3.13 -B bench/agent/bench.py prepare "$OUT/baseline" --repos "$REPOS"
 ```
 
-Preparation verifies that the two unmodified projects fail [checks.py](checks.py) on the expected missing parameters. Neither command needs Codex or contacts a model.
+Each archive is committed locally under a neutral fixture identity using Git plumbing with hooks disabled. The runner verifies a clean starting tree. Preparation verifies that the two unmodified projects fail [checks.py](checks.py) on the expected missing parameters. Neither command needs Codex or contacts a model.
 
 ## Live trials
 
@@ -37,10 +37,18 @@ The first arm alternates by project and repetition. Runs are serial by default. 
 ## Offline analysis
 
 ```sh
-python3.13 -B bench/agent/bench.py summary "$OUT/runs"
+python3.13 -B bench/agent/bench.py summary "$OUT/runs" --recount
 ```
 
 - Read one `turn.completed` per trial. Total tokens are input, including cached input, plus output. Each result records cached and uncached input separately. Startup is included.
-- Calls count completed action items such as shell commands and edits. Messages, plans and reasoning are excluded. One shell command may contain several searches. The mapout command count uses a text pattern. Verify actual tool use and the event schema against private logs before reporting results.
+- Count completed `tool_call` items once per model call. Child actions such as commands or edits remain visible in `actions`. For older streams without wrappers, `legacy_actions` counts completed actions as a proxy, excluding messages, plans and reasoning. Report which method was used.
+- `mapout_detected` checks shell command text and native mapout tool names. One command can contain multiple searches. Inspect private logs for actual execution, command failures and false positives before reporting tool use.
 - The grader checks API behavior and requires a changed Python test file. Review the diffs for meaningful tests, documentation and unrelated changes. The grader does not run either project's full suite.
 - Report all outcomes, including missing trials. For each project the summary gives median paired differences (mapout minus plain), first for completed pairs and then for pairs passing both arms. A negative token difference means fewer tokens with mapout. Never count a missing run as zero. Include failures and inconclusive findings in the report.
+
+
+## Comparing runner versions
+
+The first trials used `6708967`, whose common prompt said “Python 3.13 is on PATH as python3.” That runner staged the archive without a baseline commit and counted tool calls and nested actions together. The current prompt says “Run Python 3.13 as python3.13 on PATH.” A clean initial commit now makes Git status and diff usable from the first step. Task prompts, treatment hint, pinned revisions, model and effort are unchanged. Keep results from the two setups separate.
+
+Use `summary --recount` with the original output directory to rebuild metrics in memory from private event streams. The command checks usage against saved results and preserves grades, timing and files. Without event logs, omit `--recount` to use stored results. The summary can recover wrapper counts from older action breakdowns, but it cannot recover native mapout detections without the logs.

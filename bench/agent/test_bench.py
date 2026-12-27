@@ -58,6 +58,77 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.parse(data + "\n" + data)
 
+    @staticmethod
+    def wrapped_turn():
+        items = [
+            {"type": "command_execution", "command": "mapout find alpha"},
+            {"type": "command_execution", "command": "rg alpha"},
+            {"type": "tool_call", "tool": "exec"},
+            {"type": "mcp_tool_call", "server": "mapout", "tool": "impact"},
+            {"type": "tool_call", "tool": "mcp__mapout__impact"},
+            {"type": "file_change"},
+            {"type": "tool_call", "tool": "apply_patch"},
+        ]
+        events = [{"type": "item.completed", "item": item} for item in items]
+        events.append(
+            {
+                "type": "turn.completed",
+                "usage": {
+                    "input_tokens": 23,
+                    "cached_input_tokens": 10,
+                    "output_tokens": 7,
+                },
+            }
+        )
+        return "\n".join(map(json.dumps, events)).encode()
+
+    def test_wrappers_supersede_nested_actions(self):
+        row = bench.parse(self.wrapped_turn())
+        self.assertEqual(row["calls"], 3)
+        self.assertEqual(row["call_source"], "tool_call")
+        self.assertEqual(row["actions"]["command_execution"], 2)
+        self.assertEqual(row["mapout_commands"], 1)
+        self.assertEqual(row["mapout_tools"], 1)
+        self.assertTrue(row["mapout_detected"])
+
+    def test_native_tool_without_wrapper(self):
+        data = self.wrapped_turn().splitlines()
+        row = bench.parse(b"\n".join([data[3], data[-1]]))
+        self.assertEqual(row["calls"], 1)
+        self.assertEqual(row["call_source"], "legacy_actions")
+        self.assertEqual(row["mapout_commands"], 0)
+        self.assertTrue(row["mapout_detected"])
+
+    def test_recount_keeps_saved_grade_and_timing(self):
+        data = self.wrapped_turn()
+        row = {
+            "task": "click",
+            "rep": 1,
+            "arm": "plain",
+            "tokens": 30,
+            "usage": bench.parse(data)["usage"],
+            "passed": False,
+            "seconds": 48.2,
+            "calls": 7,
+        }
+        out = io.StringIO()
+        with (
+            patch.object(Path, "exists", lambda p: p.parent.name == "click-1-plain"),
+            patch.object(Path, "read_text", lambda p: json.dumps(row)),
+            patch.object(Path, "read_bytes", return_value=data),
+            patch.object(Path, "write_text") as write,
+            redirect_stdout(out),
+        ):
+            bench.summary(Path("runs"), recount=True)
+            row["tokens"] += 1
+            with self.assertRaises(ValueError):
+                bench.summary(Path("runs"), recount=True)
+        write.assert_not_called()
+        updated = json.loads(out.getvalue().splitlines()[0])
+        self.assertEqual(
+            (updated["calls"], updated["passed"], updated["seconds"]), (3, False, 48.2)
+        )
+
     def test_incomplete_and_failed_trials(self):
         rows = {}
         for task, rep, arm in bench.plan():
