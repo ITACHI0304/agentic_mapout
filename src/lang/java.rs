@@ -7,6 +7,7 @@ pub fn walk(cx: &mut Cx, root: Node) {
         cx,
         type_params: Vec::new(),
         selector: UNKNOWN,
+        superclass: None,
     };
     for child in children(root) {
         w.visit(child);
@@ -17,6 +18,8 @@ struct Walker<'c, 's> {
     cx: &'c mut Cx<'s>,
     type_params: Vec<(Sym, TyId)>,
     selector: TyId,
+    /// Declared superclass of the innermost class, for `super(...)` calls.
+    superclass: Option<TyId>,
 }
 
 const SEQUENCES: &[&str] = &[
@@ -155,10 +158,24 @@ impl<'t> Walker<'_, '_> {
             "this" => self.own(Ty::SelfInst),
             "super" => self.own(Ty::Super),
             "field_access" => {
-                let object = self.visit_field(node, "object");
+                let object_node = field(node, "object");
+                let mut object = object_node.map_or(UNKNOWN, |n| self.visit(n));
+                if let Some(obj_node) = object_node {
+                    object = self.super_qualifier(node, obj_node, object);
+                }
                 match field(node, "field") {
                     Some(name) if name.kind() == "identifier" => {
                         self.cx.use_attr(object, name, RefKind::Value, NO_ARGS)
+                    }
+                    Some(name) if name.kind() == "super" => {
+                        if let Some(obj_node) = object_node {
+                            let text = self.cx.text(obj_node);
+                            let last = text.rsplit('.').next().unwrap_or(text);
+                            if let Some(def) = self.enclosing_class(last) {
+                                return self.cx.ty(Ty::Super(def));
+                            }
+                        }
+                        object
                     }
                     _ => object,
                 }
@@ -171,8 +188,24 @@ impl<'t> Walker<'_, '_> {
             }
             "method_invocation" => self.call(node),
             "explicit_constructor_invocation" => {
-                if let Some(arguments) = field(node, "arguments") {
-                    self.visit_all(arguments);
+                if let Some(object) = field(node, "object") {
+                    self.visit(object);
+                }
+                let args = field(node, "arguments").map(children).unwrap_or_default();
+                let values: Vec<_> = args.iter().map(|a| self.visit(*a)).collect();
+                let count = args.len().min(254) as u8;
+                let is_this = field(node, "constructor")
+                    .map_or_else(|| child_of(node, "this").is_some(), |c| c.kind() == "this");
+                if is_this {
+                    if let Some(class) = self.cx.encl.checked_sub(1) {
+                        let sym = self.cx.defs[class as usize].name;
+                        let target = self.cx.ty(Ty::SelfClass(class));
+                        let made = self.cx.attr(target, sym);
+                        let call = self.cx.call(made, &values);
+                        self.cx.refer(sym, call, RefKind::Call, node, count);
+                    }
+                } else if let Some(base) = self.superclass {
+                    self.cx.constructor(base, node, &values, count);
                 }
                 UNKNOWN
             }
@@ -182,12 +215,18 @@ impl<'t> Walker<'_, '_> {
                 let object = parts.first().map_or(UNKNOWN, |p| self.scope_of(*p));
                 if child_of(node, "new").is_some() {
                     self.cx.constructor(object, node, &[], NO_ARGS);
+                    let ret = self.cx.wrap(object, Ty::Inst);
+                    return self.cx.ty(Ty::Fn(Box::default(), ret));
                 }
                 match parts
                     .last()
                     .filter(|p| parts.len() > 1 && p.kind() == "identifier")
                 {
-                    Some(name) => self.cx.use_attr(object, *name, RefKind::Value, NO_ARGS),
+                    Some(name) => {
+                        let callee = self.cx.use_attr(object, *name, RefKind::Call, NO_ARGS);
+                        let ret = self.cx.call(callee, &[NOTHING]);
+                        self.cx.ty(Ty::Fn(Box::default(), ret))
+                    }
                     None => object,
                 }
             }
@@ -317,7 +356,11 @@ impl<'t> Walker<'_, '_> {
             }
             "true" | "false" => self.cx.builtin("boolean"),
             k if k.ends_with("_literal") || matches!(k, "true" | "false") => EXTERNAL,
-            k if k.ends_with("_type") || k == "type_identifier" => self.type_of(node),
+            k if k.ends_with("_type")
+                || matches!(k, "type_identifier" | "scoped_type_identifier") =>
+            {
+                self.type_of(node)
+            }
             _ => {
                 self.visit_all(node);
                 UNKNOWN
@@ -336,6 +379,31 @@ impl<'t> Walker<'_, '_> {
         match self.cx.encl.checked_sub(1) {
             Some(class) => self.cx.ty(make(class)),
             None => UNKNOWN,
+        }
+    }
+
+    fn enclosing_class(&self, name: &str) -> Option<u32> {
+        let mut current = self.cx.encl.checked_sub(1);
+        while let Some(def) = current {
+            let d = &self.cx.defs[def as usize];
+            if d.kind.is_type() && self.cx.sym_text(d.name) == name {
+                return Some(def);
+            }
+            current = d.parent;
+        }
+        None
+    }
+
+    /// Resolves `Outer.super` when `Outer` names an enclosing class.
+    fn super_qualifier(&mut self, node: Node<'t>, object_node: Node<'t>, object: TyId) -> TyId {
+        if child_of(node, "super").is_none() {
+            return object;
+        }
+        let text = self.cx.text(object_node);
+        let last = text.rsplit('.').next().unwrap_or(text);
+        match self.enclosing_class(last) {
+            Some(def) => self.cx.ty(Ty::Super(def)),
+            None => object,
         }
     }
 
@@ -441,6 +509,7 @@ impl<'t> Walker<'_, '_> {
         self.modifiers(node, def);
         let types = self.type_params.len();
         self.cx.def_mut(def).type_params = self.type_parameters(node);
+        let has_super = field(node, "superclass").is_some();
         let mut parents = Vec::new();
         for holder in [
             field(node, "superclass"),
@@ -456,10 +525,15 @@ impl<'t> Walker<'_, '_> {
                 }
             }
         }
-        for parent in parents {
+        let mut super_ty = None;
+        for (i, parent) in parents.into_iter().enumerate() {
             let base = self.inherit(parent);
+            if has_super && i == 0 {
+                super_ty = Some(base);
+            }
             self.cx.def_mut(def).bases.push(base);
         }
+        let outer_super = std::mem::replace(&mut self.superclass, super_ty);
         self.cx.encl = def + 1;
         for param in field(node, "parameters").map(children).unwrap_or_default() {
             // A record's components are fields with accessors of the same name.
@@ -474,6 +548,7 @@ impl<'t> Walker<'_, '_> {
         if let Some(body) = body {
             self.visit_all(body);
         }
+        self.superclass = outer_super;
         (self.cx.cur, self.cx.encl) = (cur, encl);
         self.type_params.truncate(types);
     }
@@ -666,16 +741,25 @@ impl<'t> Walker<'_, '_> {
             return;
         };
         let def = self.cx.define(Kind::Member, name, node);
-        self.cx.sign(def, name, node.end_byte());
-        let ty = self.own(Ty::SelfInst);
-        self.cx.def_mut(def).ty = ty;
+        let body = field(node, "body");
+        self.cx
+            .sign(def, name, body.map_or(node.end_byte(), |b| b.start_byte()));
+        let enum_ty = self.own(Ty::SelfInst);
         let (cur, encl) = (self.cx.cur.replace(def), self.cx.encl);
+        let outer_super = self.superclass.replace(enum_ty);
         if let Some(arguments) = field(node, "arguments") {
             self.visit_all(arguments);
         }
-        if let Some(body) = field(node, "body") {
+        if let Some(body) = body {
+            self.cx.def_mut(def).bases.push(enum_ty);
+            let own = self.cx.ty(Ty::SelfInst(def));
+            self.cx.def_mut(def).ty = own;
+            self.cx.encl = def + 1;
             self.visit_all(body);
+        } else {
+            self.cx.def_mut(def).ty = enum_ty;
         }
+        self.superclass = outer_super;
         (self.cx.cur, self.cx.encl) = (cur, encl);
     }
 
@@ -691,7 +775,9 @@ impl<'t> Walker<'_, '_> {
 
     /// What stands before a dot: a value, or the name of a type or package.
     fn scope_of(&mut self, node: Node<'t>) -> TyId {
-        if node.kind().ends_with("_type") || node.kind() == "type_identifier" {
+        if node.kind().ends_with("_type")
+            || matches!(node.kind(), "type_identifier" | "scoped_type_identifier")
+        {
             let ty = self.type_of(node);
             return match *self.cx.ty_of(ty) {
                 Ty::Inst(class) => class,
@@ -709,8 +795,9 @@ impl<'t> Walker<'_, '_> {
         let args = arguments.map(children).unwrap_or_default();
         let count = args.len().min(254) as u8;
         let callee = match field(node, "object") {
-            Some(object) => {
-                let object = self.scope_of(object);
+            Some(object_node) => {
+                let object = self.scope_of(object_node);
+                let object = self.super_qualifier(node, object_node, object);
                 self.cx.use_attr(object, name, RefKind::Call, count)
             }
             None => {
@@ -807,8 +894,10 @@ impl<'t> Walker<'_, '_> {
         self.cx.sign(def, node, body.start_byte());
         self.cx.def_mut(def).bases.push(base);
         let (cur, encl) = (self.cx.cur.replace(def), self.cx.encl);
+        let outer_super = self.superclass.replace(base);
         self.cx.encl = def + 1;
         self.visit_all(body);
+        self.superclass = outer_super;
         (self.cx.cur, self.cx.encl) = (cur, encl);
     }
 

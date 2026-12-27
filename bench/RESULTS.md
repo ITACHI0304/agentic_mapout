@@ -23,7 +23,7 @@ What to know when reading this:
 - Flask and h3 were kept aside: mapout was never adjusted while looking at them.
 - **Hono's recall is low.** A few methods are used very often through types that mapout cannot work out. It lists most of those uses as possible (`?`); counting them, recall is 0.775 and precision 0.985.
 - Many of hiredis's wrong answers are real uses inside `#ifdef` parts that clangd had switched off.
-- **Rust, Go and Java have no score**: no language server was set up for them. In 24 deliberately tricky small programs, mapout got 2 fully right, gave 8 wrong links and missed 10 uses. Check its answers in these languages. It never says `complete list` there.
+- **Rust, Go and Java have no language-server score.** On 24 small programs used to improve link resolution, mapout got 23 fully right. In the remaining Rust program it marked two trait calls as guesses. The checker found no wrong or missed links. These examples are regression checks, so accuracy on other projects is still unknown. mapout never says `complete list` in these languages.
 
 ## Size of an answer
 

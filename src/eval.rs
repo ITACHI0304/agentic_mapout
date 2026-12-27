@@ -36,6 +36,8 @@ pub enum Val {
     /// An inline module or namespace.
     Module(DefId),
     Seq(Expr),
+    /// Rust `Result<Ok, Err>`.
+    Result(Expr, Expr),
     Map(Expr, Expr),
     Tuple(Expr),
     Fn(Expr),
@@ -47,6 +49,7 @@ pub enum Val {
     /// A container method that gives a sequence of this when called.
     GivesSeq(Expr),
     GivesEntries(Expr, Expr),
+    GivesEntry(Expr, Expr),
 }
 
 /// What a name leads to, before asking for its value.
@@ -75,6 +78,8 @@ struct Mro {
     /// Immediate bases for propagating C++ virtual methods along each branch.
     cpp_bases: Vec<DefId>,
     classes: Vec<DefId>,
+    /// Embedding depths for Go selector precedence, parallel to `classes`.
+    depths: Vec<u16>,
     /// Some parent is defined outside of the repo.
     external: bool,
     /// Some parent could not be worked out.
@@ -90,6 +95,8 @@ pub struct Eval<'g> {
     floor: usize,
     steps: u32,
     recursion: usize,
+    /// Some part of the current computation hit a step or depth limit.
+    cutoff: bool,
     owners: FxHashMap<(u32, TyId), Vec<DefId>>,
     candidates: FxHashMap<(String, Lang, bool), Rc<[DefId]>>,
     /// Files that a C or C++ file sees through its includes.
@@ -134,6 +141,7 @@ impl<'g> Eval<'g> {
             floor: usize::MAX,
             steps: 0,
             recursion: 0,
+            cutoff: false,
             owners: FxHashMap::default(),
             candidates: FxHashMap::default(),
             included: FxHashMap::default(),
@@ -148,6 +156,7 @@ impl<'g> Eval<'g> {
             return found.clone();
         }
         self.steps = 0;
+        self.cutoff = false;
         let targets = self.targets(Expr {
             file,
             ty: owner,
@@ -166,24 +175,35 @@ impl<'g> Eval<'g> {
                     out.push(def);
                     // An ambiguous owner would multiply every attached member.
                     if out.len() > MAX_VALUES {
-                        self.owners.insert((file, owner), Vec::new());
+                        if !self.cutoff {
+                            self.owners.insert((file, owner), Vec::new());
+                        }
                         return Vec::new();
                     }
                 }
             }
         }
-        self.owners.insert((file, owner), out.clone());
+        if !self.cutoff {
+            self.owners.insert((file, owner), out.clone());
+        }
         out
     }
 
     pub fn resolve(&mut self, file: u32, r: &Ref) -> Resolution {
         self.steps = 0;
+        self.cutoff = false;
         let expr = Expr {
             file,
             ty: self.g.file(file).ref_target(r),
             this: None,
         };
         let targets = self.targets(expr);
+        if self.cutoff {
+            return match self.g.file(file).ty(r.target) {
+                Ty::Part(..) if self.g.file(file).lang != Lang::Go => Resolution::None,
+                _ => Resolution::Unknown,
+            };
+        }
         let mut defs: Vec<DefId> = Vec::new();
         let mut seen = FxHashSet::default();
         for target in &targets {
@@ -198,6 +218,9 @@ impl<'g> Eval<'g> {
         }
         if defs.len() > 1 {
             self.pick_overload(&mut defs, r, file);
+            if self.cutoff {
+                return Resolution::Unknown;
+            }
             // A matching signature cannot disambiguate unrelated receivers.
             // The declaration and body of one method have the same receiver.
             if self.g.file(file).lang.family() == Lang::C && defs.len() > 1 {
@@ -212,11 +235,28 @@ impl<'g> Eval<'g> {
                     return Resolution::Ambiguous(defs);
                 }
             }
-            if matches!(self.g.file(file).lang, Lang::Cpp | Lang::Java)
+            if (self.g.file(file).lang == Lang::Java || self.g.is_cpp(file))
                 && let Some(first) = defs.first()
                 && defs.iter().any(|d| !self.g.same_overload(*first, *d))
             {
                 return Resolution::Ambiguous(defs);
+            }
+            if self.g.file(file).lang == Lang::Go {
+                return Resolution::Ambiguous(defs);
+            }
+            if self.g.file(file).lang == Lang::Rust {
+                let first = defs[0];
+                let first_trait = self.g.def(first).decorated;
+                if first_trait != UNKNOWN
+                    && defs.iter().skip(1).any(|d| {
+                        let dt = self.g.def(*d).decorated;
+                        dt == UNKNOWN
+                            || self.g.file(d.file).type_text(dt)
+                                != self.g.file(first.file).type_text(first_trait)
+                    })
+                {
+                    return Resolution::Ambiguous(defs);
+                }
             }
         }
         if !defs.is_empty() {
@@ -225,11 +265,14 @@ impl<'g> Eval<'g> {
         if targets.contains(&Target::Unknown) {
             // Keys of a literal and the like: only a use if the type is known.
             return match self.g.file(file).ty(r.target) {
-                Ty::Part(..) => Resolution::None,
+                Ty::Part(..) if self.g.file(file).lang != Lang::Go => Resolution::None,
                 _ => Resolution::Unknown,
             };
         }
         let below = self.below(expr);
+        if self.cutoff {
+            return Resolution::Unknown;
+        }
         if below.is_empty() {
             Resolution::None
         } else {
@@ -278,6 +321,7 @@ impl<'g> Eval<'g> {
     /// Definitions that import `index` binds, following re-exports.
     pub fn imported(&mut self, file: u32, index: u32) -> Vec<DefId> {
         self.steps = 0;
+        self.cutoff = false;
         let targets = self.import_targets(file, index, 0);
         targets
             .into_iter()
@@ -291,10 +335,39 @@ impl<'g> Eval<'g> {
     /// Parents of a class, nearest first, without the class itself.
     pub fn ancestors(&mut self, class: DefId) -> Vec<DefId> {
         self.steps = 0;
+        self.cutoff = false;
         self.mro(class).classes.iter().skip(1).copied().collect()
     }
 
+    /// A class and all of its parents, nearest first.
+    pub fn mro_classes(&mut self, class: DefId) -> Vec<DefId> {
+        self.steps = 0;
+        self.cutoff = false;
+        self.mro(class).classes.clone()
+    }
+
+    /// Trait definitions named by a Rust `impl Trait for Type` header.
+    pub fn trait_targets(&mut self, file: u32, ty: TyId) -> Vec<DefId> {
+        self.steps = 0;
+        self.cutoff = false;
+        let mut out = Vec::new();
+        for target in self.targets(Expr {
+            file,
+            ty,
+            this: None,
+        }) {
+            if let Target::Def(def, _) = target
+                && !out.contains(&def)
+            {
+                out.push(def);
+            }
+        }
+        out
+    }
+
     pub fn inherits_virtual(&mut self, class: DefId, virtuals: &FxHashSet<DefId>) -> bool {
+        self.steps = 0;
+        self.cutoff = false;
         self.mro(class)
             .cpp_bases
             .iter()
@@ -303,6 +376,7 @@ impl<'g> Eval<'g> {
 
     pub fn has_member(&mut self, class: DefId, name: &str) -> bool {
         self.steps = 0;
+        self.cutoff = false;
         !self.member(class, name, None).defs.is_empty()
     }
 
@@ -319,9 +393,12 @@ impl<'g> Eval<'g> {
             return Rc::new([]);
         }
         if self.stack.len() >= MAX_DEPTH || self.steps > MAX_STEPS {
+            self.cutoff = true;
             self.floor = 0;
             return Rc::new([Val::Unknown]);
         }
+        let outer_cutoff = self.cutoff;
+        self.cutoff = false;
         let position = self.stack.len();
         self.stack.push(expr);
         let mut values: Vec<Val> = Vec::new();
@@ -331,12 +408,16 @@ impl<'g> Eval<'g> {
             }
         }
         self.stack.pop();
+        let hit = self.cutoff;
+        self.cutoff |= outer_cutoff;
         let values: Rc<[Val]> = values.into();
-        // A value cut short by a cycle depends on where the question started,
-        // so remembering it would make answers depend on their order.
-        if self.floor >= position {
+        // A value cut short by a cycle or limit depends on where the question
+        // started, so remembering it would make answers depend on their order.
+        if !hit && self.floor >= position {
             self.floor = usize::MAX;
             self.memo.insert(expr, values.clone());
+        } else if self.stack.is_empty() {
+            self.floor = usize::MAX;
         }
         values
     }
@@ -377,13 +458,25 @@ impl<'g> Eval<'g> {
             Ty::Call(callee, args) => self.call_with(at(*callee), args),
             Ty::Applied(inner, types) => {
                 let values = self.eval(at(*inner));
-                // A project type can shadow a prelude smart pointer.
+                // A project type can shadow a prelude smart pointer or Result.
                 if g.file(file).lang == Lang::Rust
                     && let Some(first) = types.first()
-                    && crate::lang::TRANSPARENT.contains(&g.file(file).type_text(*inner).as_str())
                     && !values.iter().any(|v| matches!(v, Val::Inst(_)))
                 {
-                    return self.eval(at(*first)).to_vec();
+                    let name = g.file(file).type_text(*inner);
+                    if crate::lang::TRANSPARENT.contains(&name.as_str()) {
+                        return self.eval(at(*first)).to_vec();
+                    }
+                    if name == "Result" {
+                        let ok = at(*first);
+                        let err = types.get(1).copied().map(at).or_else(|| {
+                            values.iter().find_map(|v| match v {
+                                Val::Result(_, err) => Some(*err),
+                                _ => None,
+                            })
+                        });
+                        return vec![Val::Result(ok, err.unwrap_or(at(UNKNOWN)))];
+                    }
                 }
                 values
                     .iter()
@@ -422,7 +515,9 @@ impl<'g> Eval<'g> {
                 let mut out = Vec::new();
                 for value in source.iter() {
                     match value {
-                        Val::Seq(item) => out.extend(self.eval(*item).iter().cloned()),
+                        Val::Seq(item) | Val::Result(item, _) => {
+                            out.extend(self.eval(*item).iter().cloned())
+                        }
                         other => out.push(other.clone()),
                     }
                 }
@@ -442,7 +537,7 @@ impl<'g> Eval<'g> {
             Ty::ArgOf { callee, arg, param } => {
                 let item = match *param {
                     u8::MAX => Vec::new(),
-                    param => self.callback_item(at(*callee), param),
+                    param => self.callback_item(at(*callee), *arg, param),
                 };
                 if !item.is_empty() {
                     return item;
@@ -461,13 +556,14 @@ impl<'g> Eval<'g> {
     }
 
     /// What a container hands to a callback, as in `items.forEach(fn)`.
-    fn callback_item(&mut self, callee: Expr, param: u8) -> Vec<Val> {
+    fn callback_item(&mut self, callee: Expr, arg: u8, param: u8) -> Vec<Val> {
         let g = self.g;
         let facts = g.file(callee.file);
         let Ty::Attr(object, name) = facts.ty(callee.ty) else {
             return Vec::new();
         };
-        let position = match facts.str(*name) {
+        let method = facts.str(*name);
+        let position = match method {
             "reduce" | "reduceRight" | "fold" => 1,
             _ => 0,
         };
@@ -478,13 +574,58 @@ impl<'g> Eval<'g> {
         };
         for value in self.eval(object).iter() {
             match value {
+                Val::Result(ok, err) => {
+                    let chosen = match (method, arg) {
+                        (
+                            "map_err" | "or_else" | "inspect_err" | "is_err_and" | "unwrap_or_else",
+                            0,
+                        )
+                        | ("map_or_else", 0)
+                            if param == 0 =>
+                        {
+                            Some(*err)
+                        }
+                        ("map" | "and_then" | "inspect" | "is_ok_and", 0)
+                        | ("map_or" | "map_or_else", 1)
+                            if param == 0 =>
+                        {
+                            Some(*ok)
+                        }
+                        _ => None,
+                    };
+                    match chosen {
+                        Some(expr) => {
+                            let vals = self.eval(expr);
+                            if vals.is_empty() {
+                                out.push(Val::Unknown);
+                            } else {
+                                out.extend(vals.iter().cloned());
+                            }
+                        }
+                        None => out.push(Val::Unknown),
+                    }
+                }
+                Val::Seq(_)
+                    if matches!(
+                        method,
+                        "map_err"
+                            | "or_else"
+                            | "inspect_err"
+                            | "is_err_and"
+                            | "unwrap_or_else"
+                            | "ok_or_else"
+                    ) || (matches!(method, "map_or" | "map_or_else") && arg == 0) =>
+                {
+                    out.push(Val::Unknown);
+                }
                 Val::Seq(item) if param == position => out.extend(self.eval(*item).iter().cloned()),
+                Val::Entries(k, v) if param == position => out.push(Val::Entry(*k, *v)),
                 Val::Map(key, item) => {
                     let part = if param == 0 { item } else { key };
                     out.extend(self.eval(*part).iter().cloned());
                 }
                 // An optional that was already taken as its value.
-                Val::Inst(_) if param == 0 && self.is_combinator(value, facts.str(*name)) => {
+                Val::Inst(_) if param == 0 && self.is_combinator(value, method) => {
                     out.push(value.clone());
                 }
                 _ => {}
@@ -524,18 +665,43 @@ impl<'g> Eval<'g> {
                 ..callee
             };
             let objects = self.eval(object);
+            let method = facts.str(*name);
+            if objects.iter().any(|v| matches!(v, Val::Result(..))) {
+                let mut out = Vec::new();
+                for v in objects.iter() {
+                    if let Val::Result(ok, err) = v {
+                        match method {
+                            "map" => out.push(Val::Result(item, *err)),
+                            "map_err" => out.push(Val::Result(*ok, item)),
+                            "and_then" => {
+                                let items = self.eval(item);
+                                if items
+                                    .iter()
+                                    .any(|v| matches!(v, Val::Result(..) | Val::Seq(_)))
+                                {
+                                    out.extend(items.iter().cloned());
+                                } else {
+                                    out.push(Val::Result(item, *err));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
             let is_container = objects
                 .iter()
                 .any(|v| matches!(v, Val::Seq(_) | Val::Entries(..)));
-            let is_optional = |eval: &mut Self| {
-                let name = facts.str(*name);
-                objects.iter().any(|v| eval.is_combinator(v, name))
-            };
-            if matches!(facts.str(*name), "map" | "and_then" | "flatMap") && is_optional(self) {
+            let is_optional =
+                |eval: &mut Self| objects.iter().any(|v| eval.is_combinator(v, method));
+            if matches!(method, "map" | "and_then" | "flatMap") && is_optional(self) {
                 return self.eval(item).to_vec();
             }
             if is_container {
-                match facts.str(*name) {
+                match method {
                     "map" => return vec![Val::Seq(item)],
                     "then" | "flatMap" | "flat_map" | "and_then" | "filter_map" => {
                         let items = self.eval(item);
@@ -581,7 +747,10 @@ impl<'g> Eval<'g> {
                 self.eval(at(def.ty)).to_vec()
             }
             Kind::Function | Kind::Method => {
-                if def.decorated != UNKNOWN && def.decorated != NOTHING {
+                if self.g.file(id.file).lang == Lang::Python
+                    && def.decorated != UNKNOWN
+                    && def.decorated != NOTHING
+                {
                     // Trust a decorator only when it clearly makes an object.
                     let made = self.eval(at(def.decorated));
                     let made: Vec<Val> = made
@@ -613,23 +782,45 @@ impl<'g> Eval<'g> {
 
     /// File of a Rust `mod name;`, or `None` when the module is inline.
     fn module_file(&self, id: DefId) -> Option<u32> {
-        let def = self.g.def(id);
-        if !def.has(flag::DECL) || self.g.file(id.file).lang != Lang::Rust {
-            return None;
+        self.g.rust_module_file(id.file, id.def)
+    }
+
+    /// Underlying type of a Go defined non-struct, non-interface type.
+    fn go_underlying(&mut self, mut class: DefId) -> Vec<Val> {
+        for _ in 0..8 {
+            let def = self.g.def(class);
+            if self.g.file(class.file).lang != Lang::Go || def.kind != Kind::Class {
+                return Vec::new();
+            }
+            if self.g.file(class.file).ty(def.ty) == &Ty::SelfInst(class.def) {
+                return Vec::new();
+            }
+            let values = self.eval(Expr {
+                file: class.file,
+                ty: def.ty,
+                this: None,
+            });
+            if let [Val::Inst(next)] = &*values
+                && *next != class
+                && self.g.def(*next).kind == Kind::Class
+            {
+                class = *next;
+                continue;
+            }
+            return values.to_vec();
         }
-        let file = self.g.file(id.file);
-        let mut outer = Vec::new();
-        let mut parent = def.parent;
-        while let Some(p) = parent {
-            outer.push(file.def_name(p));
-            parent = file.defs[p as usize].parent;
+        Vec::new()
+    }
+
+    fn go_is_key_expr(&mut self, value: &Val) -> bool {
+        match value {
+            Val::Map(..) | Val::Seq(_) => true,
+            Val::Inst(id) | Val::Generic(id, _) => self
+                .go_underlying(*id)
+                .iter()
+                .any(|v| matches!(v, Val::Map(..) | Val::Seq(_))),
+            _ => false,
         }
-        outer.reverse();
-        if let Ty::ModulePath(sym) = file.ty(def.ty) {
-            return self.g.rust_path(id.file, &outer, file.str(*sym));
-        }
-        self.g
-            .rust_submodule(id.file, &outer, file.def_name(id.def))
     }
 
     /// Calls the named special method, as `x[i]` calls `__getitem__`.
@@ -661,9 +852,18 @@ impl<'g> Eval<'g> {
             }
             // `Variant(x)` makes a value of the enum.
             Val::Inst(class) if self.g.def(*class).kind == Kind::Enum => vec![callee.clone()],
-            Val::Inst(class) | Val::Generic(class, _) => self
-                .call_method(*class, &["__call__", "()"])
-                .unwrap_or_else(|| vec![Val::Unknown]),
+            Val::Inst(class) | Val::Generic(class, _) => {
+                if self.g.file(class.file).lang == Lang::Go
+                    && self.g.def(*class).kind == Kind::Class
+                {
+                    let underlying = self.go_underlying(*class);
+                    if underlying.iter().any(|v| matches!(v, Val::Fn(_))) {
+                        return underlying.iter().flat_map(|v| self.call(v)).collect();
+                    }
+                }
+                self.call_method(*class, &["__call__", "()"])
+                    .unwrap_or_else(|| vec![Val::Unknown])
+            }
             Val::Fn(expr) => match self.g.file(expr.file).ty(expr.ty) {
                 Ty::Fn(_, ret) => self.eval(Expr { ty: *ret, ..*expr }).to_vec(),
                 _ => vec![Val::Unknown],
@@ -671,7 +871,14 @@ impl<'g> Eval<'g> {
             Val::Gives(expr) => self.eval(*expr).to_vec(),
             Val::GivesSeq(item) => vec![Val::Seq(*item)],
             Val::GivesEntries(k, v) => vec![Val::Entries(*k, *v)],
-            Val::External | Val::Seq(_) | Val::Map(..) | Val::Tuple(_) => vec![Val::External],
+            Val::GivesEntry(k, v) => vec![Val::Entry(*k, *v)],
+            Val::External
+            | Val::Seq(_)
+            | Val::Result(..)
+            | Val::Map(..)
+            | Val::Tuple(_)
+            | Val::Entries(..)
+            | Val::Entry(..) => vec![Val::External],
             _ => vec![Val::Unknown],
         }
     }
@@ -685,13 +892,31 @@ impl<'g> Eval<'g> {
             _ => Vec::new(),
         };
         let callees = self.eval(callee);
+        if self.g.file(callee.file).lang == Lang::Go
+            && callees.as_ref() == [Val::External]
+            && let Ty::Name(sym, _) = self.g.file(callee.file).ty(callee.ty)
+            && let Some(first) = args.first()
+        {
+            match self.g.file(callee.file).str(*sym) {
+                "new" | "make" => {
+                    let values = self.eval(*first);
+                    return values.iter().flat_map(|v| self.instance(v)).collect();
+                }
+                "append" => return self.eval(*first).to_vec(),
+                _ => {}
+            }
+        }
         let mut chosen: Vec<&Val> = callees.iter().collect();
         if self.g.file(callee.file).lang == Lang::Java
             && chosen.iter().any(|v| matches!(v, Val::Gives(_)))
         {
             chosen.retain(|v| matches!(v, Val::Gives(_)));
         }
-        if chosen.len() > 1 && matches!(self.g.file(callee.file).lang, Lang::Java | Lang::Cpp) {
+        let java_method_ref =
+            self.g.file(callee.file).lang == Lang::Java && args.len() == 1 && args[0].ty == NOTHING;
+        if chosen.len() > 1
+            && (self.g.file(callee.file).lang == Lang::Java || self.g.is_cpp(callee.file))
+        {
             let mut defs: Vec<_> = chosen
                 .iter()
                 .filter_map(|v| match v {
@@ -700,17 +925,19 @@ impl<'g> Eval<'g> {
                 })
                 .collect();
             if !defs.is_empty() {
-                self.select_arguments(&mut defs, args.len().min(254) as u8, &args);
+                if !java_method_ref {
+                    self.select_arguments(&mut defs, args.len().min(254) as u8, &args, true);
+                }
                 if let Some(first) = defs.first()
                     && defs.iter().any(|d| !self.g.same_overload(*first, *d))
                 {
                     // An unresolved overload cannot certify a downstream receiver.
                     return vec![Val::Unknown];
                 }
-                chosen.retain(|v| matches!(v,Val::Func(id,_) if defs.contains(id)));
+                chosen.retain(|v| matches!(v, Val::Func(id, _) if defs.contains(id)));
             }
         }
-        if chosen.len() > 1 && !args.is_empty() {
+        if chosen.len() > 1 && !args.is_empty() && !java_method_ref {
             let accepts: Vec<bool> = chosen.iter().map(|v| self.accepts(v, &args)).collect();
             if accepts.contains(&true) {
                 let mut keep = accepts.into_iter();
@@ -725,7 +952,9 @@ impl<'g> Eval<'g> {
         let mut out = Vec::new();
         for callee in chosen {
             let bound = match callee {
-                Val::Func(id, this) => self.bind_types(*id, *this, &args, &applied),
+                Val::Func(id, this) if !java_method_ref => {
+                    self.bind_types(*id, *this, &args, &applied)
+                }
                 _ => Vec::new(),
             };
             match callee {
@@ -743,7 +972,47 @@ impl<'g> Eval<'g> {
         out
     }
 
-    fn matches_arguments(&mut self, id: DefId, args: &[Expr]) -> bool {
+    fn builtin_type(&mut self, expr: Expr) -> Option<String> {
+        let g = self.g;
+        let facts = g.file(expr.file);
+        if let Ty::Builtin(sym) = facts.ty(expr.ty) {
+            return Some(facts.str(*sym).to_string());
+        }
+        if !g.is_cpp(expr.file) {
+            return None;
+        }
+        let target_expr = match facts.ty(expr.ty) {
+            Ty::Call(callee, _) => Expr {
+                ty: *callee,
+                ..expr
+            },
+            Ty::Name(..) | Ty::Attr(..) | Ty::Scoped(..) => expr,
+            _ => return None,
+        };
+        let is_call = matches!(facts.ty(expr.ty), Ty::Call(..));
+        let targets = self.targets(target_expr);
+        let mut found: Option<String> = None;
+        for target in targets {
+            let Target::Def(id, _) = target else {
+                continue;
+            };
+            let def = g.def(id);
+            if def.kind.is_callable() != is_call {
+                continue;
+            }
+            if let Ty::Builtin(sym) = g.file(id.file).ty(def.ty) {
+                let text = g.file(id.file).str(*sym);
+                match &found {
+                    None => found = Some(text.to_string()),
+                    Some(prev) if prev == text => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        found
+    }
+
+    fn matches_arguments(&mut self, id: DefId, args: &[Expr], exact: bool) -> bool {
         let g = self.g;
         let mut known = false;
         for (&ty, arg) in g.def(id).params.iter().zip(args) {
@@ -755,16 +1024,31 @@ impl<'g> Eval<'g> {
             let given = self.eval(*arg);
             let wanted = self.eval(param);
             match (&*given, &*wanted) {
-                ([Val::Inst(a)], [Val::Inst(b)]) => {
-                    if a != b {
+                ([Val::Inst(a) | Val::Generic(a, _)], [Val::Inst(b) | Val::Generic(b, _)]) => {
+                    let ok = if exact {
+                        a == b
+                    } else {
+                        a == b || self.mro(*a).classes.contains(b)
+                    };
+                    if !ok {
                         return false;
                     }
                     known = true;
                 }
                 _ => {
-                    let name = g.file(arg.file).type_text(arg.ty);
                     let expected = g.file(id.file).type_text(ty);
-                    if name.is_empty() || expected.is_empty() {
+                    if expected.is_empty() {
+                        continue;
+                    }
+                    if let Some(name) = self.builtin_type(*arg) {
+                        if name != expected {
+                            return false;
+                        }
+                        known = true;
+                        continue;
+                    }
+                    let name = g.file(arg.file).type_text(arg.ty);
+                    if name.is_empty() {
                         continue;
                     }
                     if matches!(g.file(arg.file).ty(arg.ty), Ty::Inst(_) | Ty::Builtin(_)) {
@@ -854,6 +1138,7 @@ impl<'g> Eval<'g> {
             Ty::Inst(inner) | Ty::Seq(inner) | Ty::Map(_, inner) => {
                 self.is_generic(file, *inner, depth + 1)
             }
+            Ty::Applied(_, args) => args.iter().any(|a| self.is_generic(file, *a, depth + 1)),
             Ty::Union(parts) => parts.iter().any(|p| self.is_generic(file, *p, depth + 1)),
             _ => false,
         }
@@ -877,6 +1162,21 @@ impl<'g> Eval<'g> {
                 for value in self.eval(arg).iter() {
                     if let Val::Seq(given) = value {
                         self.unify(inner(*item), *given, bound, depth + 1);
+                    }
+                }
+            }
+            Ty::Applied(head, args)
+                if g.file(param.file).lang == Lang::Rust
+                    && g.file(param.file).type_text(*head) == "Result" =>
+            {
+                for value in self.eval(arg).iter() {
+                    if let Val::Result(ok, err) = value {
+                        if let Some(p_ok) = args.first() {
+                            self.unify(inner(*p_ok), *ok, bound, depth + 1);
+                        }
+                        if let Some(p_err) = args.get(1) {
+                            self.unify(inner(*p_err), *err, bound, depth + 1);
+                        }
                     }
                 }
             }
@@ -929,6 +1229,20 @@ impl<'g> Eval<'g> {
             Ty::Seq(item) if given(*item).is_some() => {
                 given(*item).map(Val::Seq).into_iter().collect()
             }
+            Ty::Applied(head, args)
+                if g.file(ret.file).lang == Lang::Rust
+                    && g.file(ret.file).type_text(*head) == "Result"
+                    && let Some(first) = args.first()
+                    && (given(*first).is_some()
+                        || args.get(1).is_some_and(|e| given(*e).is_some())) =>
+            {
+                let ok = given(*first).unwrap_or(Expr { ty: *first, ..ret });
+                let err = args
+                    .get(1)
+                    .map(|e| given(*e).unwrap_or(Expr { ty: *e, ..ret }))
+                    .unwrap_or(Expr { ty: UNKNOWN, ..ret });
+                vec![Val::Result(ok, err)]
+            }
             Ty::Union(parts) => {
                 let mut out = Vec::new();
                 for part in parts.iter() {
@@ -967,21 +1281,34 @@ impl<'g> Eval<'g> {
 
     fn item(&mut self, source: &Val) -> Vec<Val> {
         match source {
-            Val::Seq(item) | Val::Map(item, _) => self.eval(*item).to_vec(),
+            Val::Seq(item) | Val::Result(item, _) | Val::Map(item, _) => self.eval(*item).to_vec(),
             Val::Entries(k, v) => vec![Val::Entry(*k, *v)],
             Val::Tuple(expr) => self.tuple_items(*expr, None),
-            Val::Inst(class) => match self.call_method(*class, &["__iter__", "__getitem__"]) {
-                Some(iterators) => iterators
-                    .iter()
-                    .flat_map(|v| match v {
-                        Val::Inst(iterator) => self
-                            .call_method(*iterator, &["__next__"])
-                            .unwrap_or_else(|| vec![Val::Unknown]),
-                        other => self.item(other),
-                    })
-                    .collect(),
-                None => vec![Val::Unknown],
-            },
+            Val::Inst(class) => {
+                if self.g.file(class.file).lang == Lang::Go
+                    && self.g.def(*class).kind == Kind::Class
+                {
+                    let underlying = self.go_underlying(*class);
+                    if underlying
+                        .iter()
+                        .any(|v| matches!(v, Val::Seq(_) | Val::Map(..)))
+                    {
+                        return underlying.iter().flat_map(|v| self.item(v)).collect();
+                    }
+                }
+                match self.call_method(*class, &["__iter__", "__getitem__"]) {
+                    Some(iterators) => iterators
+                        .iter()
+                        .flat_map(|v| match v {
+                            Val::Inst(iterator) => self
+                                .call_method(*iterator, &["__next__"])
+                                .unwrap_or_else(|| vec![Val::Unknown]),
+                            other => self.item(other),
+                        })
+                        .collect(),
+                    None => vec![Val::Unknown],
+                }
+            }
             Val::Class(class) if self.g.def(*class).kind == Kind::Class => {
                 // Iterating over an enum class gives its members.
                 vec![Val::Inst(*class)]
@@ -1010,12 +1337,25 @@ impl<'g> Eval<'g> {
     fn indexed(&mut self, source: &Val) -> Vec<Val> {
         match source {
             Val::Seq(item) | Val::Map(_, item) => self.eval(*item).to_vec(),
+            Val::Entries(k, v) => vec![Val::Entry(*k, *v)],
             Val::Tuple(expr) => self.tuple_items(*expr, None),
             // `Base[T]` is still Base.
             Val::Class(_) | Val::Func(..) => vec![source.clone()],
-            Val::Inst(class) | Val::Generic(class, _) => self
-                .call_method(*class, &["__getitem__"])
-                .unwrap_or_else(|| vec![Val::Unknown]),
+            Val::Inst(class) | Val::Generic(class, _) => {
+                if self.g.file(class.file).lang == Lang::Go
+                    && self.g.def(*class).kind == Kind::Class
+                {
+                    let underlying = self.go_underlying(*class);
+                    if underlying
+                        .iter()
+                        .any(|v| matches!(v, Val::Seq(_) | Val::Map(..)))
+                    {
+                        return underlying.iter().flat_map(|v| self.indexed(v)).collect();
+                    }
+                }
+                self.call_method(*class, &["__getitem__"])
+                    .unwrap_or_else(|| vec![Val::Unknown])
+            }
             Val::External => vec![Val::External],
             _ => vec![Val::Unknown],
         }
@@ -1165,8 +1505,38 @@ impl<'g> Eval<'g> {
                 Val::Seq(_) if matches!(name, "unwrap_err" | "expect_err" | "err") => {
                     out.push(Val::Unknown);
                 }
+                Val::Seq(item) if name == "enumerate" => {
+                    out.push(Val::GivesEntries(
+                        Expr {
+                            ty: EXTERNAL,
+                            ..*item
+                        },
+                        *item,
+                    ));
+                }
                 Val::Seq(item) => out.push(match container_method(name) {
                     Container::Item => Val::Gives(*item),
+                    Container::Same => match self.same_container(object) {
+                        Some(expr) => Val::Gives(expr),
+                        None => Val::External,
+                    },
+                    Container::Other => Val::External,
+                }),
+                Val::Result(ok, err) => match name {
+                    "unwrap_err" | "expect_err" => out.push(Val::Gives(*err)),
+                    "err" => out.push(Val::GivesSeq(*err)),
+                    "ok" => out.push(Val::GivesSeq(*ok)),
+                    _ => out.push(match container_method(name) {
+                        Container::Item => Val::Gives(*ok),
+                        Container::Same => match self.same_container(object) {
+                            Some(expr) => Val::Gives(expr),
+                            None => Val::External,
+                        },
+                        Container::Other => Val::External,
+                    }),
+                },
+                Val::Entries(k, v) => out.push(match container_method(name) {
+                    Container::Item => Val::GivesEntry(*k, *v),
                     Container::Same => match self.same_container(object) {
                         Some(expr) => Val::Gives(expr),
                         None => Val::External,
@@ -1199,19 +1569,34 @@ impl<'g> Eval<'g> {
                             _ if member.file == id.file => g.def(*id).type_params.as_slice(),
                             _ => continue,
                         };
-                        if !def.type_params.contains(&def.ty)
-                            && let Some(index) = params.iter().position(|p| *p == def.ty)
-                            && let Some(ty) = args.get(index)
-                        {
-                            let arg = Expr {
-                                ty: *ty,
-                                ..*application
-                            };
-                            if def.kind.is_callable() || def.has(flag::COMPONENT) {
-                                out.push(Val::Gives(arg));
-                            }
-                            if !def.kind.is_callable() {
-                                out.extend(self.eval(arg).iter().cloned());
+                        if !def.type_params.contains(&def.ty) {
+                            if let Some(index) = params.iter().position(|p| *p == def.ty)
+                                && let Some(ty) = args.get(index)
+                            {
+                                let arg = Expr {
+                                    ty: *ty,
+                                    ..*application
+                                };
+                                if def.kind.is_callable() || def.has(flag::COMPONENT) {
+                                    out.push(Val::Gives(arg));
+                                }
+                                if !def.kind.is_callable() {
+                                    out.extend(self.eval(arg).iter().cloned());
+                                }
+                            } else if let Ty::Seq(inner) = g.file(member.file).ty(def.ty)
+                                && let Some(index) = params.iter().position(|p| p == inner)
+                                && let Some(ty) = args.get(index)
+                            {
+                                let arg = Expr {
+                                    ty: *ty,
+                                    ..*application
+                                };
+                                if def.kind.is_callable() || def.has(flag::COMPONENT) {
+                                    out.push(Val::GivesSeq(arg));
+                                }
+                                if !def.kind.is_callable() {
+                                    out.push(Val::Seq(arg));
+                                }
                             }
                         }
                     }
@@ -1238,6 +1623,7 @@ impl<'g> Eval<'g> {
 
     fn targets(&mut self, expr: Expr) -> Vec<Target> {
         if self.recursion >= MAX_DEPTH || self.steps >= MAX_STEPS {
+            self.cutoff = true;
             return vec![Target::Unknown];
         }
         self.recursion += 1;
@@ -1308,6 +1694,45 @@ impl<'g> Eval<'g> {
                 }
                 if objects.is_empty() {
                     out.push(Target::Unknown);
+                }
+                if facts.lang == Lang::Java
+                    && !out
+                        .iter()
+                        .any(|t| matches!(t, Target::Def(..) | Target::Place(_)))
+                    && let Some(dotted) = java_dotted_name(facts, expr.ty)
+                {
+                    if let Some(pkg) = g.package_at(Lang::Java, &dotted) {
+                        return vec![Target::Place(Place::Package(pkg))];
+                    }
+                    let found = self.java_type(&dotted);
+                    if !found.is_empty() {
+                        return found;
+                    }
+                }
+                out
+            }
+            Ty::Part(path, sym) if facts.lang == Lang::Go => {
+                let name = facts.str(*sym);
+                let objects = self.eval(Expr { ty: *path, ..expr });
+                let mut out = Vec::new();
+                let mut key_expr = false;
+                let mut unknown = false;
+                for v in objects.iter() {
+                    if self.go_is_key_expr(v) {
+                        key_expr = true;
+                    } else if matches!(v, Val::Unknown | Val::External) {
+                        unknown = true;
+                    } else {
+                        out.extend(self.member_targets(v, name));
+                    }
+                }
+                if key_expr {
+                    out.extend(self.lookup(file, name, 0));
+                } else if out.is_empty() && unknown {
+                    let found = self.lookup(file, name, 0);
+                    if found.iter().any(|t| matches!(t, Target::Def(..))) {
+                        out.push(Target::Unknown);
+                    }
                 }
                 out
             }
@@ -1380,6 +1805,7 @@ impl<'g> Eval<'g> {
 
     fn member_targets(&mut self, value: &Val, name: &str) -> Vec<Target> {
         if self.recursion >= MAX_DEPTH || self.steps >= MAX_STEPS {
+            self.cutoff = true;
             return vec![Target::Unknown];
         }
         self.recursion += 1;
@@ -1431,6 +1857,41 @@ impl<'g> Eval<'g> {
                 return defs;
             }
         }
+        if let Val::Generic(id, application) = value
+            && self.g.file(id.file).lang == Lang::Rust
+            && let Ty::Applied(_, args) = self.g.file(application.file).ty(application.ty)
+        {
+            let g = self.g;
+            for target_def in g.members_named(*id, "Target") {
+                let def = g.def(target_def);
+                if def.kind != Kind::Type
+                    || def.decorated == UNKNOWN
+                    || g.file(target_def.file).type_text(def.decorated) != "Deref"
+                {
+                    continue;
+                }
+                let params = match def.owner.map(|ty| g.file(target_def.file).ty(ty)) {
+                    Some(Ty::Applied(_, params)) => params.as_ref(),
+                    _ if target_def.file == id.file => g.def(*id).type_params.as_slice(),
+                    _ => continue,
+                };
+                if let Some(index) = params.iter().position(|p| *p == def.ty)
+                    && let Some(ty) = args.get(index)
+                {
+                    let inner = self.eval(Expr {
+                        ty: *ty,
+                        ..*application
+                    });
+                    let mut out = Vec::new();
+                    for v in inner.iter() {
+                        out.extend(self.member_targets(v, name));
+                    }
+                    if !out.is_empty() {
+                        return out;
+                    }
+                }
+            }
+        }
         if found.unknown {
             vec![Target::Unknown]
         } else if found.external {
@@ -1461,6 +1922,36 @@ impl<'g> Eval<'g> {
     /// Looks a member up through a class and its parents.
     fn member(&mut self, class: DefId, name: &str, after: Option<DefId>) -> Found {
         let mro = self.mro(class);
+        if self.g.file(class.file).lang == Lang::Go && after.is_none() {
+            let mut defs = Vec::new();
+            let mut found_depth: Option<u16> = None;
+            for (&c, &depth) in mro.classes.iter().zip(&mro.depths) {
+                if found_depth.is_some_and(|d| depth > d) {
+                    break;
+                }
+                let found = self.g.members_named(c, name);
+                if !found.is_empty() {
+                    found_depth = Some(depth);
+                    for d in found {
+                        if !defs.contains(&d) {
+                            defs.push(d);
+                        }
+                    }
+                }
+            }
+            if !defs.is_empty() {
+                return Found {
+                    defs,
+                    external: false,
+                    unknown: false,
+                };
+            }
+            return Found {
+                defs: Vec::new(),
+                external: mro.external,
+                unknown: mro.unknown,
+            };
+        }
         let skip = match after {
             Some(class) => mro
                 .classes
@@ -1470,8 +1961,18 @@ impl<'g> Eval<'g> {
             None => 0,
         };
         for class in mro.classes.iter().skip(skip) {
-            let defs = self.g.members_named(*class, name);
+            let mut defs = self.g.members_named(*class, name);
             if !defs.is_empty() {
+                if self.g.file(class.file).lang == Lang::Rust && defs.len() > 1 {
+                    let inherent: Vec<DefId> = defs
+                        .iter()
+                        .copied()
+                        .filter(|d| self.g.def(*d).decorated == UNKNOWN)
+                        .collect();
+                    if !inherent.is_empty() {
+                        defs = inherent;
+                    }
+                }
                 return Found {
                     defs,
                     external: false,
@@ -1553,31 +2054,53 @@ impl<'g> Eval<'g> {
         if let Some(known) = self.mros.get(&class) {
             return known.clone();
         }
-        // Stands in while the parents are worked out, which ends cycles.
-        let placeholder = Rc::new(Mro {
-            cpp_bases: Vec::new(),
-            classes: vec![class],
-            external: false,
-            unknown: false,
-        });
+        let is_go = self.g.file(class.file).lang == Lang::Go;
+        let init_depths = if is_go { vec![0] } else { Vec::new() };
         if self.recursion >= MAX_DEPTH || self.steps >= MAX_STEPS {
+            self.cutoff = true;
             return Rc::new(Mro {
                 cpp_bases: Vec::new(),
                 classes: vec![class],
+                depths: init_depths,
                 external: false,
                 unknown: true,
             });
         }
+        // Stands in while the parents are worked out, which ends cycles.
+        let placeholder = Rc::new(Mro {
+            cpp_bases: Vec::new(),
+            classes: vec![class],
+            depths: init_depths,
+            external: false,
+            unknown: false,
+        });
+        let outer_cutoff = self.cutoff;
+        self.cutoff = false;
         self.recursion += 1;
         self.steps += 1;
         self.mros.insert(class, placeholder);
         let g = self.g;
         let (mut external, mut unknown) = (false, false);
         let mut parents: Vec<DefId> = Vec::new();
+        let deref_targets: Vec<(u32, TyId)> = if g.file(class.file).lang == Lang::Rust {
+            g.members_named(class, "Target")
+                .into_iter()
+                .filter(|d| {
+                    let def = g.def(*d);
+                    def.kind == Kind::Type
+                        && def.decorated != UNKNOWN
+                        && g.file(d.file).type_text(def.decorated) == "Deref"
+                })
+                .map(|d| (d.file, g.def(d).ty))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let written = g.def(class).bases.iter().map(|ty| (class.file, *ty));
         let elsewhere = g.extra_bases.get(&class).into_iter().flatten().copied();
-        for (file, ty) in written.chain(elsewhere) {
+        for (file, ty) in written.chain(elsewhere).chain(deref_targets) {
             if parents.len() >= MAX_DEPTH || self.steps >= MAX_STEPS {
+                self.cutoff = true;
                 unknown = true;
                 break;
             }
@@ -1604,41 +2127,90 @@ impl<'g> Eval<'g> {
                 }
             }
         }
-        let mut lists: Vec<Vec<DefId>> = Vec::new();
-        for parent in &parents {
-            let mro = self.mro(*parent);
-            external |= mro.external;
-            unknown |= mro.unknown;
-            lists.push(mro.classes.clone());
-        }
         let cpp_bases = if g.file(class.file).lang == Lang::Cpp {
             parents.clone()
         } else {
             Vec::new()
         };
-        lists.push(parents);
-        let mut classes = vec![class];
-        if lists.len() == 2 {
-            classes.extend(
-                lists[0]
-                    .iter()
-                    .copied()
-                    .filter(|c| *c != class)
-                    .take(MAX_DEPTH),
-            );
-            unknown |= lists[0].len() > MAX_DEPTH;
+        let (classes, depths) = if is_go {
+            let mut order: Vec<DefId> = vec![class];
+            let mut min_depth: FxHashMap<DefId, u16> = FxHashMap::from_iter([(class, 0)]);
+            for parent in &parents {
+                let mro = self.mro(*parent);
+                external |= mro.external;
+                unknown |= mro.unknown;
+                for (&c, &d) in mro.classes.iter().zip(&mro.depths) {
+                    let nd = d.saturating_add(1);
+                    match min_depth.get_mut(&c) {
+                        Some(cur) => {
+                            if nd < *cur {
+                                *cur = nd;
+                            }
+                        }
+                        None => {
+                            min_depth.insert(c, nd);
+                            order.push(c);
+                        }
+                    }
+                }
+            }
+            order.sort_by_key(|c| min_depth.get(c).copied().unwrap_or(u16::MAX));
+            if order.len() > MAX_DEPTH {
+                order.truncate(MAX_DEPTH);
+                unknown = true;
+                self.cutoff = true;
+            }
+            let depths = order
+                .iter()
+                .map(|c| min_depth.get(c).copied().unwrap_or(u16::MAX))
+                .collect();
+            (order, depths)
         } else {
-            classes.extend(linearize(lists).into_iter().filter(|c| *c != class));
-            unknown |= classes.len() > MAX_DEPTH;
-        }
+            let mut lists: Vec<Vec<DefId>> = Vec::new();
+            for parent in &parents {
+                let mro = self.mro(*parent);
+                external |= mro.external;
+                unknown |= mro.unknown;
+                lists.push(mro.classes.clone());
+            }
+            lists.push(parents);
+            let mut classes = vec![class];
+            if lists.len() == 2 {
+                classes.extend(
+                    lists[0]
+                        .iter()
+                        .copied()
+                        .filter(|c| *c != class)
+                        .take(MAX_DEPTH),
+                );
+                if lists[0].len() > MAX_DEPTH {
+                    unknown = true;
+                    self.cutoff = true;
+                }
+            } else {
+                classes.extend(linearize(lists).into_iter().filter(|c| *c != class));
+                if classes.len() > MAX_DEPTH {
+                    unknown = true;
+                    self.cutoff = true;
+                }
+            }
+            (classes, Vec::new())
+        };
         self.recursion -= 1;
+        let hit = self.cutoff;
+        self.cutoff |= outer_cutoff;
         let mro = Rc::new(Mro {
             cpp_bases,
             classes,
+            depths,
             external,
             unknown,
         });
-        self.mros.insert(class, mro.clone());
+        if hit {
+            self.mros.remove(&class);
+        } else {
+            self.mros.insert(class, mro.clone());
+        }
         mro
     }
 
@@ -1656,7 +2228,9 @@ impl<'g> Eval<'g> {
             let id = DefId { file, def: index };
             let def = g.def(id);
             if def.kind == Kind::Module {
-                let mut found = self.file_scope(file, scope, name, Some((file, scope)), 0);
+                let mut seen = FxHashSet::default();
+                let mut found =
+                    self.file_scope_in(file, scope, name, Some((file, scope)), 0, &mut seen);
                 if facts.lang == Lang::Cpp {
                     // All visible declarations contribute to a namespace overload set.
                     let mut path = vec![g.name(id)];
@@ -1677,7 +2251,7 @@ impl<'g> Eval<'g> {
                     }
                     for (f, encl) in scopes {
                         if (f, encl) != (file, scope) {
-                            found.extend(self.file_scope(f, encl, name, None, 0));
+                            found.extend(self.file_scope_in(f, encl, name, None, 0, &mut seen));
                         }
                     }
                 }
@@ -1814,6 +2388,9 @@ impl<'g> Eval<'g> {
         if !defs.is_empty() {
             return defs;
         }
+        if files.iter().any(|at| g.file(*at).skipped.is_some()) {
+            return vec![Target::Unknown];
+        }
         // Used without a visible declaration, which C allows for functions.
         let mut anywhere = g.defs_named(name, Some(Lang::C)).into_iter();
         let possible = anywhere.any(|d| {
@@ -1885,10 +2462,21 @@ impl<'g> Eval<'g> {
     }
 
     fn module_scope(&mut self, id: DefId, name: &str, depth: u8) -> Vec<Target> {
+        let mut seen = FxHashSet::default();
+        self.module_scope_in(id, name, depth, &mut seen)
+    }
+
+    fn module_scope_in(
+        &mut self,
+        id: DefId,
+        name: &str,
+        depth: u8,
+        seen: &mut FxHashSet<(u32, u32, u8)>,
+    ) -> Vec<Target> {
         if let Some(file) = self.module_file(id) {
-            return self.file_scope(file, 0, name, None, depth);
+            return self.file_scope_in(file, 0, name, None, depth, seen);
         }
-        self.file_scope(id.file, id.def + 1, name, None, depth)
+        self.file_scope_in(id.file, id.def + 1, name, None, depth, seen)
     }
 
     /// Names declared or imported at the top of a file or inline module.
@@ -1901,15 +2489,44 @@ impl<'g> Eval<'g> {
         origin: Option<(u32, u32)>,
         depth: u8,
     ) -> Vec<Target> {
+        let mut seen = FxHashSet::default();
+        self.file_scope_in(file, encl, name, origin, depth, &mut seen)
+    }
+
+    fn file_scope_in(
+        &mut self,
+        file: u32,
+        encl: u32,
+        name: &str,
+        origin: Option<(u32, u32)>,
+        depth: u8,
+        seen: &mut FxHashSet<(u32, u32, u8)>,
+    ) -> Vec<Target> {
         let g = self.g;
         let facts = g.file(file);
+        if facts.skipped.is_some() {
+            return vec![Target::Unknown];
+        }
+        let tier = match origin {
+            None => 0,
+            Some((from, scope)) if facts.lang == Lang::Rust => {
+                if g.rust_descendant((from, scope), (file, encl)) {
+                    2
+                } else if g.crate_root(from) == g.crate_root(file) {
+                    1
+                } else {
+                    0
+                }
+            }
+            Some(_) => 1,
+        };
+        if !seen.insert((file, encl, tier)) {
+            return Vec::new();
+        }
         let mut out: Vec<Target> = g
             .named_in(file, encl, name)
             .map(|d| Target::Def(d, None))
             .collect();
-        if depth > 12 {
-            return out;
-        }
         let visible = |import: &Import| {
             if import.local {
                 return false;
@@ -1925,9 +2542,22 @@ impl<'g> Eval<'g> {
                 || (facts.str(import.module) == "pub(crate)"
                     && g.crate_root(from) == g.crate_root(file))
         };
+        if depth > 12 {
+            if (out.is_empty() || facts.lang == Lang::Cpp)
+                && facts
+                    .imports
+                    .iter()
+                    .any(|import| import.encl == encl && visible(import))
+            {
+                self.cutoff = true;
+                return vec![Target::Unknown];
+            }
+            return out;
+        }
         if let Some(sym) = facts.strings.find(name) {
             for (i, import) in facts.imports.iter().enumerate() {
                 if self.steps >= MAX_STEPS {
+                    self.cutoff = true;
                     return vec![Target::Unknown];
                 }
                 self.steps += 1;
@@ -1944,7 +2574,7 @@ impl<'g> Eval<'g> {
                 let applies =
                     alias && import.encl == encl && visible(import) && !import.what.is_star();
                 if applies {
-                    let targets = self.import_targets(file, i as u32, depth + 1);
+                    let targets = self.import_targets_in(file, i as u32, depth + 1, name, seen);
                     if targets.is_empty() {
                         // Imported from a file that does not seem to have it.
                         out.push(Target::Unknown);
@@ -1957,11 +2587,12 @@ impl<'g> Eval<'g> {
             // The last star import to provide a name is the one that counts.
             for (i, import) in facts.imports.iter().enumerate().rev() {
                 if self.steps >= MAX_STEPS {
+                    self.cutoff = true;
                     return vec![Target::Unknown];
                 }
                 self.steps += 1;
                 if import.what.is_star() && import.encl == encl && visible(import) {
-                    let found = self.star(file, i as u32, name, depth + 1);
+                    let found = self.star(file, i as u32, name, depth + 1, seen);
                     if facts.lang == Lang::Cpp {
                         out.extend(found);
                     } else if !found.is_empty() {
@@ -1974,7 +2605,14 @@ impl<'g> Eval<'g> {
     }
 
     /// Looks for `name` behind `from x import *` or `use x::*`.
-    fn star(&mut self, file: u32, index: u32, name: &str, depth: u8) -> Vec<Target> {
+    fn star(
+        &mut self,
+        file: u32,
+        index: u32,
+        name: &str,
+        depth: u8,
+        seen: &mut FxHashSet<(u32, u32, u8)>,
+    ) -> Vec<Target> {
         let g = self.g;
         let facts = g.file(file);
         let import = &facts.imports[index as usize];
@@ -1985,11 +2623,12 @@ impl<'g> Eval<'g> {
                     ty,
                     this: None,
                 };
-                if self.stack.contains(&expr)
-                    || self.stack.len() >= MAX_DEPTH
-                    || self.steps >= MAX_STEPS
-                {
+                if self.stack.contains(&expr) {
                     return Vec::new();
+                }
+                if self.stack.len() >= MAX_DEPTH || self.steps >= MAX_STEPS {
+                    self.cutoff = true;
+                    return vec![Target::Unknown];
                 }
                 self.steps += 1;
                 self.stack.push(expr);
@@ -2013,31 +2652,41 @@ impl<'g> Eval<'g> {
                 // Submodules are not brought in by a star.
                 Target::Place(Place::File(file)) if facts.lang == Lang::Python => {
                     let source = g.file(file);
-                    let listed = |name| source.exports.iter().any(|e| source.str(e.0) == name);
-                    let open = source.exports.is_empty() || listed("*");
-                    let public = listed(name) || (open && !name.starts_with('_'));
-                    match public {
-                        true => self.file_scope(file, 0, name, None, depth),
-                        false => Vec::new(),
+                    if source.skipped.is_some() {
+                        vec![Target::Unknown]
+                    } else {
+                        let listed = |name| source.exports.iter().any(|e| source.str(e.0) == name);
+                        let open = source.exports.is_empty() || listed("*");
+                        let public = listed(name) || (open && !name.starts_with('_'));
+                        match public {
+                            true => self.file_scope_in(file, 0, name, None, depth, seen),
+                            false => Vec::new(),
+                        }
                     }
                 }
                 Target::Place(Place::File(f)) if facts.lang == Lang::Rust => {
-                    self.file_scope(f, 0, name, Some((file, import.encl)), depth)
+                    self.file_scope_in(f, 0, name, Some((file, import.encl)), depth, seen)
                 }
                 Target::Def(id, _)
                     if facts.lang == Lang::Rust && g.def(id).kind == Kind::Module =>
                 {
                     let (f, e) = self.rust_scope(id);
-                    self.file_scope(f, e, name, Some((file, import.encl)), depth)
+                    self.file_scope_in(f, e, name, Some((file, import.encl)), depth, seen)
                 }
-                Target::Place(place) => self.place_member(place, name, depth),
-                // `use Enum::*`
-                Target::Def(id, _) if g.def(id).kind != Kind::Module => g
-                    .members_named(id, name)
-                    .into_iter()
-                    .map(|d| Target::Def(d, Some(id)))
-                    .collect(),
-                Target::Def(id, _) => self.module_scope(id, name, depth),
+                Target::Place(place) => self.place_member_in(place, name, depth, seen),
+                // `import static Sub.*` inherits static members; Rust `use Enum::*` lists variants.
+                Target::Def(id, _) if g.def(id).kind != Kind::Module => {
+                    let members = if facts.lang == Lang::Java {
+                        self.member(id, name, None).defs
+                    } else {
+                        g.members_named(id, name)
+                    };
+                    members
+                        .into_iter()
+                        .map(|d| Target::Def(d, Some(id)))
+                        .collect()
+                }
+                Target::Def(id, _) => self.module_scope_in(id, name, depth, seen),
                 _ => Vec::new(),
             });
         }
@@ -2046,19 +2695,30 @@ impl<'g> Eval<'g> {
 
     /// Names that a file, directory or package offers to the outside.
     fn place_member(&mut self, place: Place, name: &str, depth: u8) -> Vec<Target> {
+        let mut seen = FxHashSet::default();
+        self.place_member_in(place, name, depth, &mut seen)
+    }
+
+    fn place_member_in(
+        &mut self,
+        place: Place,
+        name: &str,
+        depth: u8,
+        seen: &mut FxHashSet<(u32, u32, u8)>,
+    ) -> Vec<Target> {
         let g = self.g;
         match place {
             Place::File(file) => {
                 let facts = g.file(file);
                 if facts.skipped.is_some() {
-                    return vec![Target::External];
+                    return vec![Target::Unknown];
                 }
                 match facts.lang.family() {
-                    Lang::JavaScript => return self.exported(file, name, depth),
+                    Lang::JavaScript => return self.exported_in(file, name, depth, seen),
                     Lang::Python => {}
-                    _ => return self.file_scope(file, 0, name, None, depth),
+                    _ => return self.file_scope_in(file, 0, name, None, depth, seen),
                 }
-                let found = self.file_scope(file, 0, name, None, depth);
+                let found = self.file_scope_in(file, 0, name, None, depth, seen);
                 if !found.is_empty() {
                     return found;
                 }
@@ -2086,20 +2746,38 @@ impl<'g> Eval<'g> {
                 let files = g.packages[package as usize].iter().filter(|f| {
                     g.file(**f).lang != Lang::Go || !g.file(**f).path.ends_with("_test.go")
                 });
-                files
+                let mut out: Vec<Target> = files
+                    .clone()
                     .flat_map(|f| g.named_in(*f, 0, name))
                     .map(|d| Target::Def(d, None))
-                    .collect()
+                    .collect();
+                if out.is_empty() && files.into_iter().any(|f| g.file(*f).skipped.is_some()) {
+                    out.push(Target::Unknown);
+                }
+                out
             }
         }
     }
 
     /// What a JavaScript module exports under a name.
-    fn exported(&mut self, file: u32, name: &str, depth: u8) -> Vec<Target> {
+    fn exported_in(
+        &mut self,
+        file: u32,
+        name: &str,
+        depth: u8,
+        seen: &mut FxHashSet<(u32, u32, u8)>,
+    ) -> Vec<Target> {
         let g = self.g;
         let facts = g.file(file);
-        if depth > 12 {
+        if facts.skipped.is_some() {
+            return vec![Target::Unknown];
+        }
+        if !seen.insert((file, 0, 3)) {
             return Vec::new();
+        }
+        if depth > 12 {
+            self.cutoff = true;
+            return vec![Target::Unknown];
         }
         let mut out: Vec<Target> = Vec::new();
         if name == "default" {
@@ -2142,23 +2820,25 @@ impl<'g> Eval<'g> {
         {
             for (i, import) in facts.imports.iter().enumerate() {
                 if self.steps >= MAX_STEPS {
+                    self.cutoff = true;
                     return vec![Target::Unknown];
                 }
                 self.steps += 1;
                 if import.reexport && import.alias == sym && !import.what.is_star() {
-                    out.extend(self.import_targets(file, i as u32, depth + 1));
+                    out.extend(self.import_targets_in(file, i as u32, depth + 1, name, seen));
                 }
             }
         }
         if out.is_empty() && name != "default" {
             for (i, import) in facts.imports.iter().enumerate() {
                 if self.steps >= MAX_STEPS {
+                    self.cutoff = true;
                     return vec![Target::Unknown];
                 }
                 self.steps += 1;
                 if import.reexport && import.what.is_star() {
                     for place in g.places(file, i as u32) {
-                        out.extend(self.place_member(*place, name, depth + 1));
+                        out.extend(self.place_member_in(*place, name, depth + 1, seen));
                     }
                 }
             }
@@ -2177,6 +2857,18 @@ impl<'g> Eval<'g> {
     }
 
     fn import_targets(&mut self, file: u32, index: u32, depth: u8) -> Vec<Target> {
+        let mut seen = FxHashSet::default();
+        self.import_targets_in(file, index, depth, "", &mut seen)
+    }
+
+    fn import_targets_in(
+        &mut self,
+        file: u32,
+        index: u32,
+        depth: u8,
+        wanted: &str,
+        seen: &mut FxHashSet<(u32, u32, u8)>,
+    ) -> Vec<Target> {
         let g = self.g;
         let facts = g.file(file);
         let Some(import) = facts.imports.get(index as usize) else {
@@ -2189,8 +2881,12 @@ impl<'g> Eval<'g> {
                 ty,
                 this: None,
             };
-            if self.stack.contains(&expr) || self.stack.len() >= MAX_DEPTH {
+            if self.stack.contains(&expr) {
                 return vec![Target::External];
+            }
+            if self.stack.len() >= MAX_DEPTH || self.steps >= MAX_STEPS {
+                self.cutoff = true;
+                return vec![Target::Unknown];
             }
             self.stack.push(expr);
             let targets = self.targets(expr);
@@ -2242,7 +2938,12 @@ impl<'g> Eval<'g> {
                     out.push(Target::Place(*place));
                 }
                 What::Item(name) => {
-                    out.extend(self.place_member(*place, facts.str(name), depth));
+                    let item = facts.str(name);
+                    if !wanted.is_empty() && item == wanted {
+                        out.extend(self.place_member_in(*place, item, depth, seen));
+                    } else {
+                        out.extend(self.place_member(*place, item, depth));
+                    }
                 }
                 What::Path(_) | What::Glob(_) => {}
             }
@@ -2257,7 +2958,11 @@ impl<'g> Eval<'g> {
     /// field from a method of the same name.
     fn pick_overload(&mut self, defs: &mut Vec<DefId>, r: &Ref, file: u32) {
         let g = self.g;
-        if !matches!(g.file(defs[0].file).lang, Lang::Java | Lang::Cpp) {
+        let has_overloads = g.file(file).lang == Lang::Java
+            || g.is_cpp(file)
+            || g.file(defs[0].file).lang == Lang::Java
+            || g.is_cpp(defs[0].file);
+        if !has_overloads {
             return;
         }
         let args = match g.file(file).ty(r.target) {
@@ -2271,14 +2976,18 @@ impl<'g> Eval<'g> {
                 .collect::<Vec<_>>(),
             _ => Vec::new(),
         };
-        self.select_arguments(defs, r.args, &args);
+        self.select_arguments(defs, r.args, &args, r.kind == RefKind::Call);
     }
 
-    fn select_arguments(&mut self, defs: &mut Vec<DefId>, count: u8, args: &[Expr]) {
+    fn select_arguments(&mut self, defs: &mut Vec<DefId>, count: u8, args: &[Expr], is_call: bool) {
         let fits = |id: &DefId| {
             let def = self.g.def(*id);
             if count == NO_ARGS {
-                return !def.kind.is_callable();
+                return if is_call {
+                    def.kind.is_callable()
+                } else {
+                    !def.kind.is_callable()
+                };
             }
             if !def.kind.is_callable() {
                 return def.kind.is_type();
@@ -2287,18 +2996,51 @@ impl<'g> Eval<'g> {
         };
         if defs.iter().any(fits) {
             defs.retain(fits);
+        } else if count == NO_ARGS
+            && is_call
+            && defs.iter().any(|id| self.g.def(*id).has(flag::COMPONENT))
+        {
+            defs.retain(|id| self.g.def(*id).has(flag::COMPONENT));
         }
         if defs.len() > 1 && !args.is_empty() {
-            let matches: Vec<_> = defs
+            let mut matches: Vec<_> = defs
                 .iter()
                 .copied()
-                .filter(|d| self.matches_arguments(*d, args))
+                .filter(|d| self.matches_arguments(*d, args, true))
                 .collect();
+            if matches.is_empty() {
+                matches = defs
+                    .iter()
+                    .copied()
+                    .filter(|d| self.matches_arguments(*d, args, false))
+                    .collect();
+            }
             if !matches.is_empty() {
                 *defs = matches;
             }
         }
     }
+}
+
+/// Flattens a Java `a.b.C` chain of `Attr` rooted at a `Name` into `"a.b.C"`.
+fn java_dotted_name(facts: &FileFacts, mut ty: TyId) -> Option<String> {
+    let mut parts = Vec::new();
+    for _ in 0..32 {
+        match facts.ty(ty) {
+            Ty::Attr(obj, sym) => {
+                parts.push(facts.str(*sym));
+                ty = *obj;
+            }
+            Ty::Inst(inner) => ty = *inner,
+            Ty::Name(sym, _) => {
+                parts.push(facts.str(*sym));
+                parts.reverse();
+                return Some(parts.join("."));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Methods that Rust types get from the standard traits without writing them.

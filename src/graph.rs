@@ -72,6 +72,8 @@ pub struct Graph {
     /// C/C++ declarations and direct typedefs redirect to a unique record.
     records: FxHashMap<DefId, DefId>,
     record_names: FxHashMap<DefId, Vec<DefId>>,
+    /// `.h` files parsed as C that participate in C++ overloading.
+    cpp_headers: FxHashSet<u32>,
     /// Parents declared outside of the type, by file and type expression.
     pub(crate) extra_bases: FxHashMap<DefId, Vec<(u32, TyId)>>,
     heirs: OnceLock<FxHashMap<DefId, Vec<DefId>>>,
@@ -100,7 +102,12 @@ impl Graph {
                     configs.push(i);
                     continue;
                 }
-                Lang::Go => format!("{}\0{}", parent_dir(&file.path), file.package),
+                Lang::Go => {
+                    if file.package.is_empty() {
+                        continue;
+                    }
+                    format!("{}\0{}", parent_dir(&file.path), file.package)
+                }
                 Lang::Java => file.package.clone(),
                 _ => {
                     let mut dir = parent_dir(&file.path);
@@ -118,6 +125,7 @@ impl Graph {
             });
             packages[id as usize].push(i);
             if file.lang == Lang::Go
+                && file.package != "main"
                 && !file.package.ends_with("_test")
                 && !file.path.ends_with("_test.go")
             {
@@ -138,11 +146,13 @@ impl Graph {
             holders: FxHashMap::default(),
             records: FxHashMap::default(),
             record_names: FxHashMap::default(),
+            cpp_headers: FxHashSet::default(),
             extra_bases: FxHashMap::default(),
             heirs: OnceLock::new(),
             python_roots,
             configs,
         };
+        graph.cpp_headers = graph.find_cpp_headers();
         graph.index_records();
         graph.attached = graph.attach();
         for (&owner, members) in &graph.attached {
@@ -156,6 +166,51 @@ impl Graph {
         }
         graph.extra_bases = graph.implementations();
         graph
+    }
+
+    /// Headers parsed as C that are included from C++ or overload a function name.
+    fn find_cpp_headers(&self) -> FxHashSet<u32> {
+        let mut headers = FxHashSet::default();
+        let mut queue: Vec<u32> = (0..self.files.len() as u32)
+            .filter(|f| self.file(*f).lang == Lang::Cpp)
+            .collect();
+        let mut seen: FxHashSet<u32> = queue.iter().copied().collect();
+        while let Some(f) = queue.pop() {
+            for i in 0..self.file(f).imports.len() as u32 {
+                for place in self.places(f, i) {
+                    if let Place::File(target) = *place
+                        && seen.insert(target)
+                    {
+                        if self.file(target).lang == Lang::C {
+                            headers.insert(target);
+                        }
+                        queue.push(target);
+                    }
+                }
+            }
+        }
+        for (i, f) in self.files.iter().enumerate() {
+            let file = i as u32;
+            if f.lang != Lang::C || !f.path.ends_with(".h") || headers.contains(&file) {
+                continue;
+            }
+            let mut funcs: FxHashMap<(Option<u32>, Sym), Vec<String>> = FxHashMap::default();
+            for def in &f.defs {
+                if def.kind != Kind::Function || def.owner.is_some() {
+                    continue;
+                }
+                let shape: Vec<String> = def.params.iter().map(|p| f.type_text(*p)).collect();
+                if let Some(prev) = funcs.get(&(def.parent, def.name)) {
+                    if *prev != shape {
+                        headers.insert(file);
+                        break;
+                    }
+                } else {
+                    funcs.insert((def.parent, def.name), shape);
+                }
+            }
+        }
+        headers
     }
 
     /// Intern one scope component at a time, so repeated namespace blocks
@@ -181,8 +236,11 @@ impl Graph {
                 let scope = outer
                     .filter(|_| record || d.kind == Kind::Module)
                     .map(|parent| {
+                        let priv_file = d.has(flag::PRIVATE).then_some(file);
                         let next = paths.len() + 1;
-                        *paths.entry((parent, f.str(d.name))).or_insert(next)
+                        *paths
+                            .entry((parent, f.str(d.name), priv_file))
+                            .or_insert(next)
                     });
                 scopes.push(scope);
                 if record && let Some(key) = scope {
@@ -459,6 +517,18 @@ impl Graph {
             None => self.named_in(id.file, 0, name).collect(),
         };
         out.extend(self.other_halves(id));
+        if self.file(id.file).lang == Lang::Rust && def.owner.is_some() {
+            let is_trait = def.decorated != UNKNOWN;
+            let trait_name = is_trait.then(|| self.file(id.file).type_text(def.decorated));
+            out.retain(|o| {
+                let d = self.def(*o);
+                let o_trait = d.decorated != UNKNOWN;
+                o_trait == is_trait
+                    && (!is_trait
+                        || trait_name.as_deref()
+                            == Some(self.file(o.file).type_text(d.decorated).as_str()))
+            });
+        }
         if self.has_overloads(id) {
             out.retain(|o| self.same_overload(*o, id));
         }
@@ -493,31 +563,35 @@ impl Graph {
         out
     }
 
+    pub(crate) fn is_cpp(&self, file: u32) -> bool {
+        self.file(file).lang == Lang::Cpp || self.cpp_headers.contains(&file)
+    }
+
     /// Whether one name can stand for several members here, told apart by what
     /// they take. Java also lets a field share its name with a method.
     fn has_overloads(&self, id: DefId) -> bool {
-        matches!(self.file(id.file).lang, Lang::Java | Lang::Cpp)
+        self.file(id.file).lang == Lang::Java || self.is_cpp(id.file)
     }
 
     /// Whether two members of one name are the same one, or one overrides the
     /// other.
     pub fn same_overload(&self, a: DefId, b: DefId) -> bool {
-        if a == b || !self.has_overloads(a) {
+        if a == b || !(self.has_overloads(a) || self.has_overloads(b)) {
             return true;
         }
         let callable = |id| self.def(id).kind.is_callable();
         if callable(a) != callable(b) {
             return false;
         }
-        if self.file(a.file).lang == Lang::Cpp
-            && self.def(a).kind == Kind::Function
+        if (self.is_cpp(a.file) || self.is_cpp(b.file))
+            && self.def(a).kind != Kind::Method
             && self.file(a.file).qualified(a.def) != self.file(b.file).qualified(b.def)
         {
             return false;
         }
         // Distinct declarations in one overload set may have the same
         // simplified parameter types (for instance T and T*).
-        if callable(a)
+        if (callable(a) || self.def(a).kind.is_value())
             && a.file == b.file
             && self.def(a).parent == self.def(b).parent
             && self.def(a).owner == self.def(b).owner

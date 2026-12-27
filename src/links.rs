@@ -160,9 +160,16 @@ fn link(
                 return Some(edge(Confidence::Exact, 1, None));
             }
             // A call on the parent type runs the override of whatever object
-            // is there, which may be this one.
+            // is there, which may be this one. Java `super` calls bypass overrides.
             let parent = defs.iter().find(|d| search.above.contains(d))?;
-            let usable = !is_key && matches!(r.kind, RefKind::Call | RefKind::Value);
+            let facts = g.file(file);
+            let is_java_super = facts.lang == Lang::Java
+                && matches!(
+                    facts.ty(facts.ref_target(r)),
+                    Ty::Attr(obj, _) if matches!(facts.ty(*obj), Ty::Super(_))
+                );
+            let usable =
+                !is_key && !is_java_super && matches!(r.kind, RefKind::Call | RefKind::Value);
             return usable.then(|| edge(Confidence::Guess, 2, Some(*parent)));
         }
         Resolution::Ambiguous(defs) => {
@@ -277,6 +284,18 @@ pub fn overridden(g: &Graph, targets: &[DefId]) -> Vec<DefId> {
         let Some(class) = g.holder(*target).filter(|_| g.is_member(*target)) else {
             continue;
         };
+        if g.file(target.file).lang == Lang::Rust && g.def(*target).owner.is_some() {
+            let trait_ty = g.def(*target).decorated;
+            if trait_ty == UNKNOWN {
+                continue;
+            }
+            for tr in eval.trait_targets(target.file, trait_ty) {
+                for parent in eval.mro_classes(tr) {
+                    out.extend(g.members_named(parent, g.name(*target)));
+                }
+            }
+            continue;
+        }
         // Visit bases before their children. A C++ override stays virtual
         // even if an intermediate declaration omits both specifiers.
         let mut virtuals = FxHashSet::default();

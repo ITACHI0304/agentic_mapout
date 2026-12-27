@@ -65,6 +65,73 @@ fn macro_word(word: &str) -> bool {
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
 }
 
+fn c_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        "const"
+            | "volatile"
+            | "static"
+            | "virtual"
+            | "inline"
+            | "constexpr"
+            | "consteval"
+            | "constinit"
+            | "explicit"
+            | "extern"
+            | "friend"
+            | "mutable"
+            | "register"
+            | "thread_local"
+            | "unsigned"
+            | "signed"
+            | "long"
+            | "short"
+            | "int"
+            | "char"
+            | "void"
+            | "bool"
+            | "float"
+            | "double"
+            | "auto"
+            | "struct"
+            | "class"
+            | "enum"
+            | "union"
+            | "typename"
+            | "typedef"
+            | "using"
+            | "restrict"
+            | "noexcept"
+            | "override"
+            | "final"
+            | "return"
+            | "throw"
+            | "new"
+            | "delete"
+            | "case"
+            | "co_return"
+            | "co_await"
+            | "co_yield"
+            | "operator"
+            | "public"
+            | "private"
+            | "protected"
+            | "if"
+            | "for"
+            | "while"
+            | "switch"
+            | "do"
+            | "else"
+            | "try"
+            | "catch"
+            | "sizeof"
+            | "alignof"
+            | "decltype"
+            | "namespace"
+            | "template"
+    )
+}
+
 struct Token<'a> {
     word: &'a str,
     start: usize,
@@ -176,18 +243,21 @@ pub fn prepared(text: &str, header: bool) -> (Cow<'_, str>, bool) {
         let mut skip_name = false;
         match t.word {
             "class" | "struct" | "union" => {
-                record = true;
                 cpp |= t.word == "class";
                 // Leave the final identifier and any contextual 'final' intact.
                 let mut j = i + 1;
                 for _ in 0..12 {
                     if word(j) == "[" && word(j + 1) == "[" {
                         j = words[j].after;
-                    } else if ident(word(j)) && word(j + 1) == "(" {
+                    } else if (macro_word(word(j))
+                        || matches!(word(j), "alignas" | "__attribute__" | "__declspec"))
+                        && word(j + 1) == "("
+                    {
                         j = words[j + 1].after;
-                    } else if ident(word(j)) && word(j) != "final" {
+                    } else if ident(word(j)) && !c_keyword(word(j)) {
                         let tail = j + 1 + usize::from(word(j + 1) == "final");
                         if matches!(word(tail), "{" | ":") {
+                            record = true;
                             cpp |= word(tail) == ":" || tail > j + 1;
                             if j > i + 1 {
                                 i += 1;
@@ -196,11 +266,17 @@ pub fn prepared(text: &str, header: bool) -> (Cow<'_, str>, bool) {
                             }
                             break;
                         }
+                        if matches!(word(j + 1), "<" | ":") {
+                            record = true;
+                        }
                         if !macro_word(word(j)) {
                             break;
                         }
                         j += 1;
                     } else {
+                        if word(j) == "{" {
+                            record = true;
+                        }
                         break;
                     }
                 }
@@ -222,51 +298,130 @@ pub fn prepared(text: &str, header: bool) -> (Cow<'_, str>, bool) {
                 cpp = true
             }
             w if macro_word(w) => {
-                let after = if next == "(" {
+                let mut after = if next == "(" {
                     words[i + 1].after
                 } else {
                     i + 1
                 };
-                let declarator = prev == ")"
+                let mut k = i;
+                for _ in 0..8 {
+                    let p = word(k.wrapping_sub(1));
+                    if matches!(
+                        p,
+                        "const" | "volatile" | "noexcept" | "override" | "final" | "&"
+                    ) {
+                        k -= 1;
+                    } else if p == ")" {
+                        let open = words[k - 1].after;
+                        if open < k - 1 {
+                            let head = word(open.wrapping_sub(1));
+                            if head == "noexcept"
+                                || (macro_word(head) && open >= 2 && word(open - 2) != "(")
+                            {
+                                k = open - 1;
+                                continue;
+                            }
+                        }
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                let declarator = word(k.wrapping_sub(1)) == ")" && {
+                    let open = words[k - 1].after;
+                    if open < k - 1 {
+                        let head = word(open.wrapping_sub(1));
+                        (ident(head) && !c_keyword(head))
+                            || (head == ")"
+                                && open >= 2
+                                && words[open - 1].after < open - 1
+                                && word(words[open - 1].after.wrapping_sub(1)) == "operator")
+                    } else {
+                        false
+                    }
+                };
+                if declarator {
+                    for _ in 0..8 {
+                        if macro_word(word(after)) {
+                            after = if word(after + 1) == "(" {
+                                words[after + 1].after
+                            } else {
+                                after + 1
+                            };
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                let field_attr = next == "("
+                    && ident(prev)
+                    && !c_keyword(prev)
+                    && (ident(before) || matches!(before, "*" | "&" | ">"))
                     && !matches!(
-                        word(words[i - 1].after.wrapping_sub(1)),
-                        "if" | "for" | "while" | "switch" | "catch"
+                        before,
+                        "static"
+                            | "virtual"
+                            | "inline"
+                            | "constexpr"
+                            | "consteval"
+                            | "constinit"
+                            | "explicit"
+                            | "extern"
+                            | "friend"
+                            | "const"
+                            | "volatile"
+                            | "mutable"
+                            | "register"
+                            | "thread_local"
+                            | "unsigned"
+                            | "signed"
+                            | "long"
+                            | "short"
+                            | "struct"
+                            | "class"
+                            | "enum"
+                            | "union"
+                            | "typedef"
+                            | "typename"
+                            | "using"
                     );
-                let suffix = declarator
-                    || (next == "("
-                        && ident(prev)
-                        && (ident(before) || matches!(before, "*" | "&" | ">"))
-                        && !matches!(
-                            before,
-                            "static"
-                                | "virtual"
-                                | "inline"
-                                | "constexpr"
-                                | "explicit"
-                                | "extern"
-                                | "friend"
-                                | "const"
-                                | "volatile"
-                                | "unsigned"
-                                | "signed"
-                                | "long"
-                                | "short"
-                                | "struct"
-                                | "class"
-                                | "enum"
-                                | "union"
-                        )
-                        && !matches!(
-                            prev,
-                            "return" | "throw" | "new" | "case" | "co_return" | "operator"
-                        ));
+                let starts_member = matches!(
+                    next,
+                    "public"
+                        | "private"
+                        | "protected"
+                        | "template"
+                        | "struct"
+                        | "class"
+                        | "union"
+                        | "enum"
+                        | "using"
+                        | "friend"
+                        | "typedef"
+                        | "static"
+                        | "virtual"
+                        | "inline"
+                        | "constexpr"
+                        | "explicit"
+                        | "const"
+                        | "volatile"
+                        | "mutable"
+                        | "unsigned"
+                        | "signed"
+                        | "long"
+                        | "short"
+                ) || ident(word(i + 2))
+                    || matches!(word(i + 2), "*" | "&" | "<")
+                    || (word(i + 2) == ":" && word(i + 3) == ":");
                 let alone = matches!(prev, "" | "{" | "}" | ";" | ":")
-                    && (next == "namespace" || (braces.last() == Some(&true) && ident(next)))
+                    && (next == "namespace"
+                        || (braces.last() == Some(&true) && ident(next) && starts_member))
                     && (i == 0 || text[words[i - 1].start + prev.len()..t.start].contains('\n'))
                     && text[t.start + w.len()..words[i + 1].start].contains('\n');
                 if alone
-                    || (suffix
+                    || (declarator
                         && matches!(word(after), ";" | ":" | "{" | "=" | "override" | "final"))
+                    || (field_attr && matches!(word(after), ";" | "="))
                 {
                     end = after;
                 }
@@ -336,6 +491,8 @@ struct Declared<'t> {
     is_array: bool,
     /// `(*name)(...)`: a variable that holds a function.
     is_pointer: bool,
+    /// Pointer indirection levels on the declared value or return type.
+    ptr_depth: u8,
 }
 
 fn unwrap_declarator(node: Node) -> Declared {
@@ -344,6 +501,7 @@ fn unwrap_declarator(node: Node) -> Declared {
         function: None,
         is_array: false,
         is_pointer: false,
+        ptr_depth: 0,
     };
     let mut next = Some(node);
     while let Some(node) = next {
@@ -353,18 +511,23 @@ fn unwrap_declarator(node: Node) -> Declared {
                 out.is_pointer = false;
                 field(node, "declarator")
             }
-            "array_declarator" => {
+            "array_declarator" | "abstract_array_declarator" => {
                 out.is_array = true;
                 field(node, "declarator")
             }
-            "pointer_declarator" => {
-                out.is_pointer = out.function.is_some();
+            "pointer_declarator" | "abstract_pointer_declarator" => {
+                if out.function.is_some() {
+                    out.is_pointer = true;
+                } else {
+                    out.ptr_depth = out.ptr_depth.saturating_add(1);
+                }
                 field(node, "declarator")
             }
             "init_declarator" => field(node, "declarator"),
-            "reference_declarator" | "parenthesized_declarator" | "attributed_declarator" => {
-                children(node).first().copied()
-            }
+            "reference_declarator"
+            | "abstract_reference_declarator"
+            | "parenthesized_declarator"
+            | "attributed_declarator" => children(node).first().copied(),
             _ => {
                 out.name = Some(node);
                 None
@@ -600,7 +763,26 @@ impl<'t> Walker<'_, '_> {
                 self.cx.leave_function();
                 EXTERNAL
             }
-            "pointer_expression" => self.visit_field(node, "argument"),
+            "pointer_expression" => {
+                let ty = self.visit_field(node, "argument");
+                let op = field(node, "operator")
+                    .map(|o| self.cx.text(o))
+                    .unwrap_or_else(|| self.cx.text(node).trim_start().get(..1).unwrap_or(""));
+                match (op, self.cx.ty_of(ty)) {
+                    ("&", Ty::Builtin(_)) => self.pointer_type(ty, 1),
+                    ("*", Ty::Builtin(sym)) => {
+                        let text = self.cx.sym_text(*sym);
+                        match text.strip_suffix('*') {
+                            Some(inner) if !inner.is_empty() => {
+                                let inner = inner.to_string();
+                                self.cx.builtin(&inner)
+                            }
+                            _ => ty,
+                        }
+                    }
+                    _ => ty,
+                }
+            }
             "parenthesized_expression" => {
                 children(node).first().map_or(UNKNOWN, |c| self.visit(*c))
             }
@@ -681,6 +863,8 @@ impl<'t> Walker<'_, '_> {
             "number_literal" if self.cx.text(node).bytes().all(|b| b.is_ascii_digit()) => {
                 self.cx.builtin("int")
             }
+            "string_literal" | "concatenated_string" => self.cx.builtin("char*"),
+            "char_literal" => self.cx.builtin("char"),
             "true" | "false" => self.cx.builtin("bool"),
             k if k.ends_with("_literal") || matches!(k, "true" | "false" | "null") => EXTERNAL,
             "type_identifier" | "sized_type_specifier" | "primitive_type" | "template_type" => {
@@ -840,8 +1024,12 @@ impl<'t> Walker<'_, '_> {
             return;
         };
         let Some(name) = field(node, "name") else {
-            // Unnamed: its contents belong to the file.
+            // Unnamed: its contents are private to this file.
+            let first = self.cx.defs.len();
             self.visit_all(body);
+            for def in &mut self.cx.defs[first..] {
+                def.flags |= flag::PRIVATE;
+            }
             return;
         };
         let parts = match name.kind() {
@@ -979,7 +1167,9 @@ impl<'t> Walker<'_, '_> {
 
     fn function(&mut self, node: Node<'t>) {
         let declared = field(node, "declarator").map(unwrap_declarator);
-        let Some((name, function)) = declared.and_then(|d| Some((d.name?, d.function?))) else {
+        let Some((name, function, ptr_depth)) =
+            declared.and_then(|d| Some((d.name?, d.function?, d.ptr_depth)))
+        else {
             self.visit_all(node);
             return;
         };
@@ -1021,7 +1211,7 @@ impl<'t> Walker<'_, '_> {
             (self.cx.cur, self.cx.encl) = (cur, encl);
             return;
         }
-        self.callable(node, name, function, end, body);
+        self.callable(node, name, function, ptr_depth, end, body);
     }
 
     /// A function or method, with or without a body.
@@ -1030,6 +1220,7 @@ impl<'t> Walker<'_, '_> {
         node: Node<'t>,
         name: Node<'t>,
         function: Node<'t>,
+        ptr_depth: u8,
         end: usize,
         body: Option<Node<'t>>,
     ) {
@@ -1075,6 +1266,7 @@ impl<'t> Walker<'_, '_> {
             self.cx.flag(def, flag::PRIVATE);
         }
         let ret = field(node, "type").map_or(NOTHING, |t| self.type_of(t));
+        let ret = self.pointer_type(ret, ptr_depth);
         let cur = self.cx.cur.replace(def);
         self.cx.enter_function();
         let encl = self.cx.encl;
@@ -1128,6 +1320,20 @@ impl<'t> Walker<'_, '_> {
             .any(|c| c.kind() == "storage_class_specifier" && self.cx.text(*c) == "static")
     }
 
+    fn pointer_type(&mut self, ty: TyId, ptr_depth: u8) -> TyId {
+        if ptr_depth == 0 {
+            return ty;
+        }
+        if let Ty::Builtin(sym) = *self.cx.ty_of(ty) {
+            let mut name = self.cx.sym_text(sym).to_string();
+            for _ in 0..ptr_depth.min(8) {
+                name.push('*');
+            }
+            return self.cx.builtin(&name);
+        }
+        ty
+    }
+
     fn params(&mut self, list: Option<Node<'t>>) -> (Vec<TyId>, u8, bool) {
         let mut out = Vec::new();
         let (mut required, mut variadic) = (0u8, false);
@@ -1148,6 +1354,8 @@ impl<'t> Walker<'_, '_> {
                 let declared = unwrap_declarator(declarator);
                 if declared.is_array {
                     ty = self.cx.seq(ty);
+                } else if !declared.is_pointer {
+                    ty = self.pointer_type(ty, declared.ptr_depth);
                 }
                 if let Some(name) = declared.name.filter(|n| n.kind() == "identifier") {
                     let sym = self.cx.node_sym(name);
@@ -1198,7 +1406,14 @@ impl<'t> Walker<'_, '_> {
                 && !declared.is_pointer
                 && !is_local
             {
-                self.callable(node, name, function, node.end_byte(), None);
+                self.callable(
+                    node,
+                    name,
+                    function,
+                    declared.ptr_depth,
+                    node.end_byte(),
+                    None,
+                );
                 continue;
             }
             let value = if self.cx.lang == Lang::Cpp
@@ -1214,6 +1429,8 @@ impl<'t> Walker<'_, '_> {
             let mut ty = if is_auto { value } else { base };
             if declared.is_array {
                 ty = self.cx.seq(ty);
+            } else if !is_auto && !declared.is_pointer {
+                ty = self.pointer_type(ty, declared.ptr_depth);
             }
             if declared.is_pointer {
                 ty = self.cx.ty(Ty::Fn(Box::default(), base));

@@ -24,11 +24,24 @@ fn is_exported(name: &str) -> bool {
     name.starts_with(char::is_uppercase)
 }
 
+/// Whether build constraints before `package` exclude this file from normal builds.
+fn is_build_ignored(head: &str) -> bool {
+    head.lines().any(|line| {
+        let line = line.trim();
+        line.strip_prefix("//go:build")
+            .or_else(|| line.strip_prefix("// +build"))
+            .is_some_and(|rest| rest.split_whitespace().eq(["ignore"]))
+    })
+}
+
 impl<'t> Walker<'_, '_> {
     fn top(&mut self, node: Node<'t>) {
         match node.kind() {
             "package_clause" => {
-                if let Some(name) = children(node).first() {
+                let head = self.cx.src.get(..node.start_byte()).unwrap_or("");
+                if !is_build_ignored(head)
+                    && let Some(name) = children(node).first()
+                {
                     self.cx.package = self.cx.text(*name).to_string();
                 }
             }
@@ -147,7 +160,8 @@ impl<'t> Walker<'_, '_> {
         if let Some(args) = field(node, "type_arguments") {
             for arg in children(args) {
                 let sym = self.cx.node_sym(arg);
-                self.type_params.push((sym, UNKNOWN));
+                let ty = self.cx.ty(Ty::Param(sym, UNKNOWN));
+                self.type_params.push((sym, ty));
             }
         }
     }
@@ -389,30 +403,6 @@ impl<'t> Walker<'_, '_> {
             return UNKNOWN;
         };
         let args = field(node, "arguments").map(children).unwrap_or_default();
-        let name = self.cx.text(function);
-        let builtin = function.kind() == "identifier" && {
-            let sym = self.cx.sym(name);
-            self.cx.local(sym).is_none()
-        };
-        if builtin {
-            match (name, args.first()) {
-                ("new" | "make", Some(ty)) => {
-                    let ty = self.type_of(*ty);
-                    for arg in &args[1..] {
-                        self.visit(*arg);
-                    }
-                    return ty;
-                }
-                ("append", Some(list)) => {
-                    let ty = self.visit(*list);
-                    for arg in &args[1..] {
-                        self.visit(*arg);
-                    }
-                    return ty;
-                }
-                _ => {}
-            }
-        }
         let count = args.len().min(254) as u8;
         let callee = if function.kind() == "index_expression"
             && let Some(base) = field(function, "operand")
@@ -459,7 +449,17 @@ impl<'t> Walker<'_, '_> {
             if let Some(key) = key {
                 let inner = children(key).first().copied().unwrap_or(key);
                 if item.is_none() && inner.kind() == "identifier" {
-                    self.cx.use_attr(ty, inner, RefKind::Value, NO_ARGS);
+                    let sym = self.cx.node_sym(inner);
+                    if self.cx.local(sym).is_some() {
+                        self.cx.use_attr(ty, inner, RefKind::Value, NO_ARGS);
+                    } else {
+                        let target = self.cx.wrap(ty, |t| Ty::Part(t, sym));
+                        if target != UNKNOWN {
+                            self.cx.refer(sym, target, RefKind::Value, inner, NO_ARGS);
+                        } else {
+                            self.visit(key);
+                        }
+                    }
                 } else {
                     self.visit(key);
                 }
@@ -569,6 +569,7 @@ impl<'t> Walker<'_, '_> {
         }
         let types = self.type_params.len();
         self.type_parameters(node);
+        self.cx.def_mut(def).type_params = self.type_params[types..].iter().map(|p| p.1).collect();
         let cur = self.cx.cur.replace(def);
         self.fields_of = Some(def);
         let target = self.type_of(ty);
@@ -666,13 +667,17 @@ impl<'t> Walker<'_, '_> {
             }
             "generic_type" => {
                 let ty = field(node, "type").map_or(UNKNOWN, |t| self.type_of(t));
-                for arg in field(node, "type_arguments")
+                let args: Vec<TyId> = field(node, "type_arguments")
                     .map(children)
                     .unwrap_or_default()
-                {
-                    self.type_of(arg);
+                    .into_iter()
+                    .map(|arg| self.type_of(arg))
+                    .collect();
+                if args.is_empty() {
+                    ty
+                } else {
+                    self.cx.wrap(ty, |b| Ty::Applied(b, args.into()))
                 }
-                ty
             }
             "function_type" => {
                 self.cx.enter_function();

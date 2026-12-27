@@ -336,6 +336,10 @@ impl Graph {
                 }
                 _ => {}
             }
+            let root = self.module_root(file);
+            if root != file && self.is_crate_root_file(root) {
+                return root;
+            }
             if let Some(root) = self.library_of(manifest) {
                 return root;
             }
@@ -344,14 +348,76 @@ impl Graph {
         self.module_root(file)
     }
 
+    fn is_crate_root_file(&self, file: u32) -> bool {
+        let path = &self.file(file).path;
+        if matches!(path.rsplit('/').next(), Some("lib.rs" | "main.rs")) {
+            return true;
+        }
+        for dir in ancestors(parent_dir(path)) {
+            let Some(manifest) = self.file_at(&within(dir, "Cargo.toml")) else {
+                continue;
+            };
+            if self.library_of(manifest) == Some(file) {
+                return true;
+            }
+            let inside = path[dir.len()..].trim_start_matches('/');
+            let mut parts = inside.split('/');
+            return match (parts.next(), parts.next(), parts.next()) {
+                (Some("tests" | "examples" | "benches"), Some(_), None)
+                | (Some("build.rs"), None, None) => true,
+                (Some("src"), Some("bin"), Some(name)) => {
+                    name.ends_with(".rs") || inside == format!("src/bin/{name}/main.rs")
+                }
+                _ => false,
+            };
+        }
+        false
+    }
+
     fn module_root(&self, mut file: u32) -> u32 {
+        let mut seen = rustc_hash::FxHashSet::from_iter([file]);
         for _ in 0..400 {
             let Some(parent) = self.rust_parent(file) else {
                 break;
             };
+            if !seen.insert(parent) {
+                break;
+            }
             file = parent;
         }
         file
+    }
+
+    /// File of a `mod name;` declaration, or `None` when the module is inline.
+    pub(crate) fn rust_module_file(&self, file: u32, def: u32) -> Option<u32> {
+        let facts = self.file(file);
+        let d = facts.defs.get(def as usize)?;
+        if d.kind != Kind::Module || !d.has(flag::DECL) || facts.lang != Lang::Rust {
+            return None;
+        }
+        let mut outer = Vec::new();
+        let mut parent = d.parent;
+        while let Some(p) = parent {
+            outer.push(facts.def_name(p));
+            parent = facts.defs.get(p as usize)?.parent;
+        }
+        outer.reverse();
+        if let Ty::ModulePath(sym) = facts.ty(d.ty) {
+            return self.rust_path(file, &outer, facts.str(*sym));
+        }
+        self.rust_submodule(file, &outer, facts.def_name(def))
+    }
+
+    fn declares_rust_module(&self, cand: u32, target: u32) -> bool {
+        let facts = self.file(cand);
+        if facts.lang != Lang::Rust {
+            return false;
+        }
+        facts.defs.iter().enumerate().any(|(i, d)| {
+            d.kind == Kind::Module
+                && d.has(flag::DECL)
+                && self.rust_module_file(cand, i as u32) == Some(target)
+        })
     }
 
     fn library_of(&self, manifest: u32) -> Option<u32> {
@@ -391,7 +457,7 @@ impl Graph {
         let dir = parent_dir(path);
         let stem = path[dir.len()..].trim_start_matches('/');
         let stem = stem.strip_suffix(".rs").unwrap_or(stem);
-        let is_root = matches!(stem, "mod" | "lib" | "main") || self.crate_root(file) == file;
+        let is_root = matches!(stem, "mod" | "lib" | "main") || self.is_crate_root_file(file);
         let mut base = if is_root {
             dir.to_string()
         } else {
@@ -432,17 +498,17 @@ impl Graph {
 
     /// File that declares the module held in `file`.
     pub fn rust_parent(&self, file: u32) -> Option<u32> {
-        let path = &self.file(file).path;
-        let dir = parent_dir(path);
-        if matches!(path.rsplit('/').next(), Some("lib.rs" | "main.rs")) {
+        if self.is_crate_root_file(file) {
             return None;
         }
+        let path = &self.file(file).path;
+        let dir = parent_dir(path);
         let dir = if path.ends_with("/mod.rs") {
             parent_dir(dir)
         } else {
             dir
         };
-        [
+        let mut candidates: Vec<u32> = [
             within(dir, "mod.rs"),
             format!("{dir}.rs"),
             within(dir, "lib.rs"),
@@ -450,6 +516,24 @@ impl Graph {
         ]
         .iter()
         .filter(|p| *p != path)
-        .find_map(|p| self.file_at(p))
+        .filter_map(|p| self.file_at(p))
+        .collect();
+        if let Some(manifest) = ancestors(dir).find_map(|d| self.file_at(&within(d, "Cargo.toml")))
+            && let Some(lib) = self.library_of(manifest)
+            && lib != file
+            && parent_dir(&self.file(lib).path) == dir
+            && !candidates.contains(&lib)
+        {
+            candidates.push(lib);
+        }
+        let mut declarers = candidates
+            .iter()
+            .copied()
+            .filter(|c| self.declares_rust_module(*c, file));
+        match (declarers.next(), declarers.next()) {
+            (Some(only), None) => Some(only),
+            (Some(_), Some(_)) => None,
+            (None, _) => candidates.into_iter().next(),
+        }
     }
 }

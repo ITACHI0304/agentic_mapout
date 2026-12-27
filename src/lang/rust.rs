@@ -2,11 +2,22 @@
 
 use super::*;
 
+// Tree-sitter treats the wildcard as punctuation, but it occupies a tuple slot.
+fn tuple_parts(pattern: Node<'_>) -> Vec<Node<'_>> {
+    let mut cursor = pattern.walk();
+    pattern
+        .children(&mut cursor)
+        .filter(|n| (n.is_named() && !n.is_extra()) || n.kind() == "_")
+        .collect()
+}
+
 pub fn walk(cx: &mut Cx, root: Node) {
     let mut w = Walker {
         cx,
         own: None,
+        impl_trait: UNKNOWN,
         type_params: Vec::new(),
+        hoisted: FxHashMap::default(),
         in_tests: false,
     };
     w.items(root);
@@ -16,7 +27,11 @@ struct Walker<'c, 's> {
     cx: &'c mut Cx<'s>,
     /// The type of the surrounding `impl` or trait: `Self`, and a value of it.
     own: Option<(TyId, TyId)>,
+    /// Trait being implemented when inside `impl Trait for Type`.
+    impl_trait: TyId,
     type_params: Vec<(Sym, TyId)>,
+    /// Block items pre-declared before walking the block's statements.
+    hoisted: FxHashMap<usize, u32>,
     /// Inside `#[cfg(test)]`.
     in_tests: bool,
 }
@@ -43,7 +58,6 @@ pub(crate) const TRANSPARENT: &[&str] = &[
 ];
 const CONTAINERS: &[&str] = &[
     "Option",
-    "Result",
     "Vec",
     "VecDeque",
     "HashSet",
@@ -138,12 +152,16 @@ impl<'t> Walker<'_, '_> {
     }
 
     fn define(&mut self, kind: Kind, name: Node<'t>, node: Node<'t>, end: usize) -> u32 {
-        let def = self.cx.define(kind, name, node);
+        let hoisted = self.hoisted.remove(&node.id());
+        let def = match hoisted {
+            Some(def) => def,
+            None => self.cx.define(kind, name, node),
+        };
         self.cx.sign(def, node, end);
         if child_of(node, "visibility_modifier").is_some() {
             self.cx.flag(def, flag::EXPORTED);
         }
-        if !self.cx.at_top() && self.cx.in_function() {
+        if hoisted.is_none() && !self.cx.at_top() && self.cx.in_function() {
             let sym = self.cx.node_sym(name);
             let ty = self.cx.ty(Ty::Def(def));
             self.cx.declare(sym, ty);
@@ -183,6 +201,9 @@ impl<'t> Walker<'_, '_> {
                 UNKNOWN
             }
             "use_declaration" => {
+                if self.hoisted.remove(&node.id()).is_some() {
+                    return UNKNOWN;
+                }
                 if let Some(argument) = field(node, "argument") {
                     let first = self.cx.imports.len();
                     self.import(argument, None);
@@ -454,10 +475,10 @@ impl<'t> Walker<'_, '_> {
 
     fn block(&mut self, node: Node<'t>) -> TyId {
         self.cx.enter_block();
+        let items = children(node);
+        let hoisted_ids = self.hoist(&items);
         let mut last = NOTHING;
-        // Items can be used before the line that declares them, but in
-        // practice walking in order loses very little.
-        for child in children(node) {
+        for child in items {
             last = match child.kind() {
                 "expression_statement" => {
                     self.visit_all(child);
@@ -468,8 +489,48 @@ impl<'t> Walker<'_, '_> {
                 _ => self.visit(child),
             };
         }
+        for id in hoisted_ids {
+            self.hoisted.remove(&id);
+        }
         self.cx.leave_block();
         last
+    }
+
+    /// Pre-declares items in a block so uses above them resolve to the inner item.
+    fn hoist(&mut self, items: &[Node<'t>]) -> Vec<usize> {
+        let mut ids = Vec::new();
+        for &child in items {
+            let kind = match child.kind() {
+                "function_item" => Kind::Function,
+                "struct_item" | "union_item" => Kind::Struct,
+                "enum_item" => Kind::Enum,
+                "trait_item" => Kind::Trait,
+                "type_item" => Kind::Type,
+                "const_item" | "static_item" => Kind::Const,
+                "mod_item" => Kind::Module,
+                _ => continue,
+            };
+            if let Some(name) = field(child, "name") {
+                let def = self.cx.define(kind, name, child);
+                let sym = self.cx.node_sym(name);
+                let ty = self.cx.ty(Ty::Def(def));
+                self.cx.declare(sym, ty);
+                self.hoisted.insert(child.id(), def);
+                ids.push(child.id());
+            }
+        }
+        if self.cx.in_function() {
+            for &child in items {
+                if child.kind() == "use_declaration"
+                    && let Some(argument) = field(child, "argument")
+                {
+                    self.import(argument, None);
+                    self.hoisted.insert(child.id(), u32::MAX);
+                    ids.push(child.id());
+                }
+            }
+        }
+        ids
     }
 
     fn module(&mut self, node: Node<'t>) {
@@ -675,9 +736,11 @@ impl<'t> Walker<'_, '_> {
         let class = self.cx.ty(Ty::SelfClass(def));
         let value = self.cx.ty(Ty::SelfInst(def));
         let own = self.own.replace((class, value));
+        let outer_trait = std::mem::replace(&mut self.impl_trait, UNKNOWN);
         let cur = self.cx.cur.replace(def);
         self.items(body);
         self.cx.cur = cur;
+        self.impl_trait = outer_trait;
         self.own = own;
         self.type_params.truncate(types);
     }
@@ -689,9 +752,13 @@ impl<'t> Walker<'_, '_> {
         let class = match *self.cx.ty_of(own) {
             Ty::Inst(class) => class,
             Ty::Applied(..) => own,
+            Ty::Param(_, bound) if bound != UNKNOWN => match *self.cx.ty_of(bound) {
+                Ty::Inst(class) => class,
+                _ => bound,
+            },
             _ => UNKNOWN,
         };
-        if let Some(interface) = field(node, "trait") {
+        let trait_ty = if let Some(interface) = field(node, "trait") {
             let first = self.cx.refs.len();
             let ty = self.type_of(interface);
             if let Some(r) = self.cx.refs.get_mut(first) {
@@ -700,11 +767,16 @@ impl<'t> Walker<'_, '_> {
             if class != UNKNOWN {
                 self.cx.impls.push((class, ty));
             }
-        }
+            ty
+        } else {
+            UNKNOWN
+        };
         let outer = self.own.replace((class, own));
+        let outer_trait = std::mem::replace(&mut self.impl_trait, trait_ty);
         if let Some(body) = field(node, "body") {
             self.items(body);
         }
+        self.impl_trait = outer_trait;
         self.own = outer;
         self.type_params.truncate(types);
     }
@@ -718,9 +790,13 @@ impl<'t> Walker<'_, '_> {
             .is_some_and(|c| self.cx.defs[c as usize].kind == Kind::Trait);
         if let Some((class, _)) = self.own
             && !in_trait
-            && !self.cx.in_function()
+            && self.cx.at_top()
         {
-            self.cx.def_mut(def).owner = Some(class);
+            let d = self.cx.def_mut(def);
+            d.owner = Some(class);
+            if self.impl_trait != UNKNOWN {
+                d.decorated = self.impl_trait;
+            }
         }
     }
 
@@ -729,7 +805,7 @@ impl<'t> Walker<'_, '_> {
             return;
         };
         let body = field(node, "body");
-        let nested = self.cx.in_function();
+        let nested = !self.cx.at_top();
         let kind = match self.own {
             Some(_) if !nested => Kind::Method,
             _ => Kind::Function,
@@ -970,19 +1046,20 @@ impl<'t> Walker<'_, '_> {
             "tuple_struct_pattern" => {
                 let class = field(pattern, "type");
                 let name = class.map_or("", |c| self.cx.text(c));
-                let parts: Vec<Node> = children(pattern).into_iter().skip(1).collect();
+                let nodes = tuple_parts(pattern);
+                let parts = nodes.into_iter().skip(1);
                 match name {
                     "Some" | "Ok" => {
                         let inner = self.cx.wrap(ty, Ty::Unwrap);
-                        parts.iter().for_each(|p| self.bind(*p, inner));
+                        parts.for_each(|p| self.bind(p, inner));
                     }
-                    "Err" | "None" => parts.iter().for_each(|p| self.bind(*p, UNKNOWN)),
+                    "Err" | "None" => parts.for_each(|p| self.bind(p, UNKNOWN)),
                     _ => {
                         let class = class.map_or(UNKNOWN, |c| match c.kind() {
                             "identifier" => self.cx.use_name(c, RefKind::Value, NO_ARGS),
                             _ => self.path(c, RefKind::Value, NO_ARGS),
                         });
-                        for (i, part) in parts.into_iter().enumerate() {
+                        for (i, part) in parts.enumerate() {
                             let sym = self.cx.sym(&i.to_string());
                             let ty = self.cx.wrap(class, |c| Ty::Part(c, sym));
                             self.bind(part, ty);
@@ -1014,7 +1091,7 @@ impl<'t> Walker<'_, '_> {
                 }
             }
             "tuple_pattern" => {
-                for (i, part) in children(pattern).into_iter().enumerate() {
+                for (i, part) in tuple_parts(pattern).into_iter().enumerate() {
                     let item = self.cx.wrap(ty, |t| Ty::Nth(t, i.min(255) as u8));
                     self.bind(part, item);
                 }
@@ -1266,6 +1343,12 @@ impl<'t> Walker<'_, '_> {
                 }
                 "crate" | "super" => {
                     value = Some(self.path_head(*part));
+                    joined = "";
+                }
+                _ if self.cx.text(*part) == "$crate" => {
+                    let encl = self.cx.encl;
+                    let sym = self.cx.sym("crate");
+                    value = Some(self.cx.ty(Ty::Name(sym, encl)));
                     joined = "";
                 }
                 "token_tree" => {

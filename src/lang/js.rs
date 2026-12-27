@@ -382,14 +382,19 @@ impl<'t> Walker<'_, '_> {
             "binary_expression" => {
                 let operator = field(node, "operator").map_or("", |o| self.cx.text(o));
                 let left = self.visit_field(node, "left");
-                let before = self.cx.snapshot();
-                if operator == "&&"
-                    && let Some(l) = field(node, "left")
-                {
-                    self.narrow(l, true);
-                }
-                let right = self.visit_field(node, "right");
-                self.cx.restore(before);
+                let right = if matches!(operator, "&&" | "||" | "??") {
+                    let before = self.cx.snapshot();
+                    if operator == "&&"
+                        && let Some(l) = field(node, "left")
+                    {
+                        self.narrow(l, true);
+                    }
+                    let right = self.visit_field(node, "right");
+                    self.cx.restore(before);
+                    right
+                } else {
+                    self.visit_field(node, "right")
+                };
                 match operator {
                     "||" | "??" => self.cx.union([left, right]),
                     "&&" => right,
