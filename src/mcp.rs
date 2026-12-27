@@ -16,12 +16,12 @@ struct Spec {
 const SPECS: [Spec; 4] = [
     Spec {
         name: "map",
-        description: "Start here for a ranked repo overview of important files and signatures. Narrow to a path.",
+        description: "Ranked files and signatures, optionally limited to a path.",
         fields: &[("path", "string")],
     },
     Spec {
         name: "find",
-        description: "Definition, callees and every use with its code. name: NAME, Class.method or path:line (best when you know the place), or several separated by spaces. Set body for source or guesses for possible links.",
+        description: "Definition, callees and uses with code. Pass NAME, Class.method or path:line, separated by spaces. Set body for source or guesses for possible links.",
         fields: &[
             ("name", "string"),
             ("body", "boolean"),
@@ -30,12 +30,12 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "impact",
-        description: "Before editing, trace callers and tests affected by a symbol or the current Git diff (optional base ref).",
+        description: "Trace callers and tests for a symbol or Git diff (optional base ref).",
         fields: &[("name", "string"), ("base", "string")],
     },
     Spec {
         name: "surface",
-        description: "Locate ports, HTTP routes and environment variable names.",
+        description: "Ports, HTTP routes and environment variable names.",
         fields: &[],
     },
 ];
@@ -162,7 +162,7 @@ fn dispatch(req: &Value, tools: &mut impl Tools) -> Option<Value> {
                 "protocolVersion": version,
                 "serverInfo": {"name":"mapout","version":env!("CARGO_PKG_VERSION")},
                 "capabilities": {"tools":{}},
-                "instructions": "Use find before grep for symbols. Every call reads the current files. Uses without ? are proven; a grep adds nothing when find says `complete list`. Budget is in tokens."
+                "instructions": "Each call checks current files. Uses without ? are proven. Skip grep when find says `complete list`. Budget is in tokens."
             })
         }
         "ping" => json!({}),

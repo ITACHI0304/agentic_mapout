@@ -57,7 +57,7 @@ fn discovery() {
             + init["result"]
                 .get("instructions")
                 .map_or(0, |i| i.to_string().len());
-        assert!(size <= 2000, "{size} bytes");
+        assert!(size <= 1500, "{size} bytes");
         let hints = init["result"]["instructions"].as_str().unwrap();
         for hint in ["current files", "proven", "complete list"] {
             assert!(hints.contains(hint), "{hint}: {hints}");
@@ -75,6 +75,11 @@ fn discovery() {
             );
             if *name == "find" {
                 assert_eq!(s["required"], json!(["name"]));
+                let description = t["description"].as_str().unwrap();
+                for hint in ["Class.method", "path:line", "spaces", "body", "guesses"] {
+                    assert!(description.contains(hint), "{hint}: {description}");
+                }
+                assert!(!description.contains("every use"));
             }
         }
     }

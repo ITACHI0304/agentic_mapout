@@ -37,7 +37,7 @@ Estimated tokens (bytes / 3.5) for the same symbols.
 
 `codegraph callers` is shorter for a typical symbol. It lists callers only; mapout also shows the signature and the code of each use.
 
-The MCP tool descriptions, which an agent carries all the time, are 1,709 bytes.
+The MCP tool definitions and startup instructions together take 1,437 bytes, down from 1,612. This counts the compact JSON for the tools array and instructions string, excluding protocol envelopes.
 
 ## Whole tasks with an agent
 
@@ -64,6 +64,10 @@ Django, about 7,000 files, of which 3,054 are Python or JavaScript:
 | MCP server memory after 20 / 150 / 300 calls | 109 / 119 / 122 MB |
 
 On Click the server stays at 46 MB from call 250 to call 1,000.
+
+In a separate macOS run, one release MCP server handled 2,200 tool calls on a copy of mapout's `src/` and `tests/` from `b0aa7e4`. The first 600 calls cycled through `map`, `find Engine.refresh`, `impact Engine.refresh` and `surface`. The next 600 repeated the cycle while writing a Python file every eight calls. The last 1,000 each rewrote the file and requested the function body with `find`. All 1,000 answers showed the latest edit.
+
+Resident memory (`ps` RSS) was 72.8 MiB at calls 300 and 600, 75.6 MiB at call 1,200 and 76.3 MiB at call 2,200. At that point macOS `leaks` reported zero leaked bytes. This checks one workload on one machine.
 
 Every question checks the files first. The freshness test passes: a file changes to other text of the same size, gets its old time stamp back, and is asked about at once; then it is deleted and asked about again. On Windows, such a disguised change can be missed once the file has been unchanged for a while, because Windows does not report it; ordinary edits are always seen.
 
