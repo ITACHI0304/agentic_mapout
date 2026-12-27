@@ -55,3 +55,35 @@ python3.13 -B bench/agent/replay.py --fixtures "$OUT/fixtures" --truth "$TRUTH" 
 ```
 
 The first command rotates tool order and uses a new process per query. It compares the lines returned by whole-word fixed-string git grep, CodeGraph callers and exact mapout references using identical file types and exclusions. The tasks differ in scope. Callers can miss non-call references, while text search includes unrelated same-name hits. An unresolved symbol receives no predicted locations. Precision and recall pool lines, while mean F1 weights each symbol equally. The second command alternates builds and verifies identical JSON results, errors and exit status for every lookup. It uses the grep copy for the revised index so the two builds cannot invalidate each other's index.
+
+## Packed source comparison
+
+This is a new 18-session round using Codex CLI 0.180.0. Keep the project commits, tasks, setup, two repetitions and graders above. Build revision `42b33d5` with `cargo build --release --locked` for `REVISED`. The live build predates wording updates in init and MCP discovery and an equivalent Clippy simplification. Verify the six packed queries on unchanged copies when comparing builds. The following live command spends ChatGPT allowance. Use the same `ARGS` and a fresh output directory as above.
+
+```sh
+python3.13 -B bench/agent/compare.py "${ARGS[@]}" --mapout "$REVISED" --out "$OUT/packed" --pack --use-chatgpt-allowance
+python3.13 -B bench/agent/grade_compare.py "$OUT/packed" --deps "$DEPS"
+python3.13 -B bench/agent/summary_compare.py "$OUT/packed" --include-output > "$OUT/packed.csv"
+python3.13 -B bench/agent/savings.py "$OUT/packed.csv"
+```
+
+The flag adds identical advice to all three groups about batching independent reads, related edits and verification. The mapout group starts with `find --pack` and the other two groups retain their original navigation hints. The CLI is preindexed, without the MCP configuration or project instructions created by `init`. The comparison measures each workflow as prompted. The older round used different guidance and a different CLI build, so the difference between rounds cannot be attributed solely to the new flag.
+
+### Why batch reads?
+
+If a model sees a fixed prefix of P tokens on each of n requests and request i adds dᵢ tokens that persist, an approximate input count is
+
+```text
+n × P + Σᵢ (n − i + 1) × dᵢ       for i = 1 … n
+```
+
+A 500-token response carried through five requests contributes 2,500 input tokens, even if later requests hit a cache. Model requests and tool calls can differ. Truncation and compaction also change the result. We use measured turn usage for scoring.
+
+Two research ideas informed this approach. [LLM-Tool Compiler](https://arxiv.org/abs/2405.17438) groups related operations. [SWE-Pruner](https://arxiv.org/abs/2601.16746) explores task-aware code selection. Mapout implements a deterministic approximation of these ideas without a second model. It merges overlapping definitions, prioritizes requested source and spends the remaining budget on distinct test files and selected import lines. It never edits the agent's conversation history. It can limit only what it returns.
+
+### Metrics
+
+* Savings equal `1 − sum(mapout tokens) / sum(control tokens)`. Include all sessions, including failures. Report passed tasks beside savings. Repeat after subtracting cached input from each total.
+* Pair by project and repetition. Count a mapout win when it passes and uses fewer tokens. Recompute aggregate savings three times, omitting one project each time. The range describes dependence on project selection. It is not a confidence interval.
+* `shell_bytes` sums UTF-8 bytes in completed command outputs. `repeated_bytes` counts exact lines seen in a previous command in that session, excluding line separators and lines under 24 bytes after trimming. Identical lines can be legitimate in different files. These counts exclude tool inputs and patch events and cannot measure the full model context.
+* The raw logs can contain paths, code and tool output. Publish only the numeric export. Recompute the reported comparison offline with `python3.13 -B bench/agent/savings.py bench/agent/packed.csv`.

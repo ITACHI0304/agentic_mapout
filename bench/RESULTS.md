@@ -1,12 +1,36 @@
 # Results
 
-Measured on 27 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
+Measured on 27–28 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
 ## Three-way coding benchmark
 
 We tested three multi-file changes with GPT-6.3-Astra at medium effort on the same Mac. Each project had two fresh sessions per tool. The controls used ordinary shell tools, including grep and rg. Each graph arm had the same shell tools plus a prebuilt graph and a short tool-specific hint. All agents used their assigned tool. We verified usage against the CLI event logs and kept failures in the comparison. See [the reproduction instructions](agent/THREE_WAY.md) and [18 original measurements](agent/three-way.csv).
 
 The Django task added gzip settings across middleware and synchronous and asynchronous streams. The Hono task added field and byte limits to TypeScript form parsing and a typed request method. The LevelDB task added cache counters across the sharded C++ implementation, public headers and C bindings. All 18 changes passed focused behavior checks and changed test files. Unmodified versions failed those checks. This does not establish production correctness. We did not run all upstream suites or prove thread safety.
+
+### Packed source comparison, 28 December
+
+We ran [18 new sessions](agent/packed.csv) with Codex CLI 0.180.0 and the same pinned projects and graders. All groups received the same extra advice about batching reads, edits and verification. The mapout group used `find --pack` once in the first shell command. The CLI grouped requested source, sample imports and relevant test excerpts. Each of the six packed responses matched a replay with revision `42b33d5`. All 182 reference lookups also matched the previous release build byte for byte.
+
+Totals cover six sessions per workflow. Seconds are the mean per session, with initial indexing timed separately. Total tokens include cached input once, uncached input and output. Usage is reported by the CLI and does not measure billing or ChatGPT allowance consumption.
+
+| Workflow | Passed | Total tokens | Uncached input + output | Calls | Seconds | Setup seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Plain search | 6/6 | 795,493 | 100,171 | 38 | 85.32 | 0 |
+| CodeGraph | 6/6 | 820,095 | 102,529 | 39 | 90.96 | 4.689 |
+| mapout | 6/6 | 759,181 | 89,733 | 40 | 79.02 | 0.330 |
+
+Each project cell below gives total tokens and tool calls across its two sessions.
+
+| Project | Plain search | CodeGraph | mapout |
+|---|---:|---:|---:|
+| Django | 202,375 / 11 | 205,915 / 11 | 184,997 / 10 |
+| Hono | 275,850 / 13 | 291,115 / 14 | 249,932 / 13 |
+| LevelDB | 317,268 / 14 | 323,065 / 14 | 324,252 / 17 |
+
+Mapout saved 36,312 tokens against plain search (4.6%) and 60,914 against CodeGraph (7.4%). It won four of six paired comparisons against plain search and five against CodeGraph. Excluding cached input, the savings were 10.4% and 12.5%. Recomputing the total with each project removed in turn gave ranges of 2.0–9.1% and 3.7–12.5% respectively. These three tasks were also used during development. Two repetitions cannot establish a general advantage.
+
+**Where the tokens went.** Mapout sessions used 40 calls, down from 56 in the previous mapout round. Both controls also improved with the new guidance and CLI version. In the new comparison mapout made the most calls, especially on LevelDB, where verification and cleanup included extra shell commands. Its shell output was smaller at 125,200 bytes versus 153,513 for search and 153,167 for CodeGraph. Exact repeated lines across commands accounted for 5,928 bytes with mapout, 4,037 with search and 3,579 with CodeGraph. Returning less text overall helped limit context, but the data show no advantage on this repetition measure. The [method and equations](agent/THREE_WAY.md#why-batch-reads) explain why totals can fall even when calls rise.
 
 ### Original comparison
 

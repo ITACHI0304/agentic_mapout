@@ -30,6 +30,8 @@ HINT = {
     "mapout": " Use the preindexed mapout CLI for navigation at least once. Include one mapout find --edit NAME... in your first shell call alongside independent checks. Qualify common names as Class.method.",
 }
 ARMS = tuple(HINT)
+BATCH = """ Minimize round trips. Group independent reads, apply related edits together, then batch focused verification and git diff --check. Inspect only gaps and failures. Do not skip verification."""
+PACK = """ Use preindexed mapout find --pack NAME... once in your first call for definitions, sample imports and tests. Qualify Class.method. Avoid parallel searches for the same code."""
 
 
 def setup(root, task, arm, args, env):
@@ -71,6 +73,11 @@ def main():
         nargs="+",
         help="Run just the named trial IDs in a fresh output folder",
     )
+    ap.add_argument(
+        "--pack",
+        action="store_true",
+        help="Batch guidance for all arms and mapout's packed source view",
+    )
     args = ap.parse_args()
     if args.out.is_relative_to(
         Path(__file__).resolve().parents[2]
@@ -98,6 +105,7 @@ def main():
         "model": bench.MODEL,
         "effort": "medium",
         "jobs": args.jobs,
+        "pack": args.pack,
         "codex": sp.check_output([codex, "--version"], text=True).strip(),
         "codegraph": sp.check_output([args.codegraph, "--version"], text=True).strip(),
         "mapout_sha256": hashlib.sha256(args.mapout.read_bytes()).hexdigest(),
@@ -111,6 +119,10 @@ def main():
         child = env.copy()
         setup_seconds = setup(root, task, arm, args, child)
         prompt = TASKS[task] + COMMON + HINT[arm]
+        if args.pack:
+            prompt = (
+                TASKS[task] + COMMON + BATCH + (PACK if arm == "mapout" else HINT[arm])
+            )
         (out / "prompt.txt").write_text(prompt)
         result = {
             "task": task,
