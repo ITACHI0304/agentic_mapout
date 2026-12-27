@@ -49,6 +49,8 @@ python3.13 -B bench/agent/bench.py summary "$OUT/runs" --recount
 
 ## Comparing runner versions
 
-The first trials used `6708967`, whose common prompt said “Python 3.13 is on PATH as python3.” That runner staged the archive without a baseline commit and counted tool calls and nested actions together. The current prompt says “Run Python 3.13 as python3.13 on PATH.” A clean initial commit now makes Git status and diff usable from the first step. Task prompts, treatment hint, pinned revisions, model and effort are unchanged. Keep results from the two setups separate.
+The first trials used `6708967`, whose common prompt said “Python 3.13 is on PATH as python3.” That runner staged the archive without a baseline commit and counted tool calls and nested actions together. Since `da0f8a8` the common prompt says “Run Python 3.13 as python3.13 on PATH.” A clean initial commit now makes Git status and diff usable from the first step.
+
+The first treatment asked the agent to use `mapout find` at least once for navigation. The retest asks the treatment agent to start with one `mapout find --edit NAME...` for the definitions it needs. Both arms receive the same instruction to search for missing context and avoid duplicate reads. Both can use ordinary shell tools. Task descriptions, pinned revisions, model and effort are unchanged. Use a build with `find --edit` support for the retest. Keep the two sets of results separate because the checkout, common instructions and treatment all changed.
 
 Use `summary --recount` with the original output directory to rebuild metrics in memory from private event streams. The command checks usage against saved results and preserves grades, timing and files. Without event logs, omit `--recount` to use stored results. The summary can recover wrapper counts from older action breakdowns, but it cannot recover native mapout detections without the logs.
