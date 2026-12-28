@@ -27,3 +27,29 @@ require("node:child_process").execFileSync(command, ["--version"])
 '
 run_mapout remove
 test ! -f .mcp.json
+
+# A one-time npm invocation must leave a working native installation.
+cd "$work"
+mkdir "setup project"
+cd "setup project"
+echo 'def greet(): pass' >sample.py
+archive=(../mapout-*.tgz)
+for i in 1 2; do
+    npx --offline -y "${archive[0]}" setup
+done
+test -f .codex/config.toml
+test -f AGENTS.md
+test ! -e node_modules
+test ! -e package.json
+grep -F -- '--session' AGENTS.md
+".mapout/bin/mapout$exe" find --session test greet | grep 'def greet()'
+".mapout/bin/mapout$exe" find --session test greet | grep 'already shown'
+".mapout/bin/mapout$exe" remove
+test ! -e .mapout/seen.bin
+test ! -e AGENTS.md
+cd "$work"
+mkdir -p occupied/.mapout/bin
+cd occupied
+echo unrelated > ".mapout/bin/mapout$exe"
+if npx --offline -y "${archive[0]}" setup; then exit 1; fi
+grep unrelated ".mapout/bin/mapout$exe"

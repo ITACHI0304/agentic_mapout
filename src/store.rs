@@ -134,12 +134,16 @@ fn identity(file: &std::fs::File) -> Option<[u8; 32]> {
 }
 
 fn read_index(path: &Path) -> Option<Vec<Arc<FileFacts>>> {
+    read_cache(path, MAX_INDEX).and_then(|body| decode_index(&body))
+}
+
+pub(crate) fn read_cache(path: &Path, max: u64) -> Option<Vec<u8>> {
     if !path.parent()?.symlink_metadata().ok()?.is_dir() || !path.symlink_metadata().ok()?.is_file()
     {
         return None;
     }
     let (mut file, meta) = open_regular(path).ok()?;
-    if meta.len() > MAX_INDEX {
+    if meta.len() > max {
         return None;
     }
     let mut magic = [0; MAGIC.len()];
@@ -159,8 +163,12 @@ fn read_index(path: &Path) -> Option<Vec<Arc<FileFacts>>> {
     if body.len() != size as usize || hash_of(&body) != hash {
         return None;
     }
+    Some(body)
+}
+
+fn decode_index(body: &[u8]) -> Option<Vec<Arc<FileFacts>>> {
     // Decode the sequence count separately, before allocating the table.
-    let (count, mut table) = postcard::take_from_bytes::<usize>(&body).ok()?;
+    let (count, mut table) = postcard::take_from_bytes::<usize>(body).ok()?;
     if count > 100_000 || count > table.len() / 32 {
         return None;
     }
@@ -228,6 +236,10 @@ pub fn save(root: &Path, files: &[Arc<FileFacts>]) -> Result<()> {
     body.reserve(blobs.iter().map(Vec::len).sum());
     blobs.iter().for_each(|b| body.extend_from_slice(b));
 
+    save_cache(root, &index_file(root), &body)
+}
+
+pub(crate) fn save_cache(root: &Path, target: &Path, body: &[u8]) -> Result<()> {
     let dir = prepare_dir(root)?;
     remove_leftovers(&dir);
     let temporary = dir.join(format!("index.{}.{}.tmp", std::process::id(), now()));
@@ -237,17 +249,16 @@ pub fn save(root: &Path, files: &[Arc<FileFacts>]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let target = index_file(root);
     let mut out = options.write(true).create_new(true).open(&temporary)?;
     let written = (|| {
         let id = identity(&out).ok_or(std::io::ErrorKind::Unsupported)?;
         out.write_all(MAGIC)?;
         out.write_all(&id)?;
-        out.write_all(&hash_of(&body))?;
-        out.write_all(&body)
+        out.write_all(&hash_of(body))?;
+        out.write_all(body)
     })();
     drop(out);
-    let written = written.and_then(|()| replace_file(&temporary, &target));
+    let written = written.and_then(|()| replace_file(&temporary, target));
     if written.is_err() {
         // Best effort: the original error is the one worth reporting.
         let _ = std::fs::remove_file(&temporary);

@@ -33,6 +33,7 @@ enum Command {
         limit: Limit,
     },
     /// Where a symbol is defined and used
+    #[command(visible_alias = "read")]
     Find {
         /// Name, Class.method or path:line; several share the limit
         #[arg(required = true, value_name = "NAME")]
@@ -43,6 +44,9 @@ enum Command {
         /// Batch definitions, sample imports and test excerpts in one read
         #[arg(long, conflicts_with_all = ["edit", "body", "guesses", "json"])]
         pack: bool,
+        /// Show new source only for names and path:LO-HI ranges. Use a unique ID per task.
+        #[arg(long, value_name="ID", conflicts_with_all=["pack","edit","body","guesses","json"])]
+        session: Option<String>,
         /// Show non-test call lines containing this literal text (single line only)
         #[arg(long = "match", requires = "edit", value_name = "TEXT")]
         call_match: Option<String>,
@@ -127,6 +131,12 @@ fn run(cli: Cli) -> Result<String> {
         Command::Map { path, limit } => {
             engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))
         }
+        Command::Find {
+            names,
+            session: Some(id),
+            limit,
+            ..
+        } => engine.find_session(&names, &id, limit.limit.unwrap_or(mapout::PACK_LIMIT)),
         Command::Find {
             names,
             pack: true,

@@ -13,9 +13,16 @@ const platforms = {
   'x86_64-pc-windows-msvc': ['win32', 'x64'],
 }
 const root = fileURLToPath(new URL('../', import.meta.url))
-const [binary, destination, target] = process.argv.slice(2)
+let [binary, destination, target] = process.argv.slice(2)
+if (process.argv.length === 2) {
+  const dir = join(root, 'target')
+  execFileSync('cargo', ['build', '--release', '--locked', '--target-dir', dir],
+    { cwd: root, stdio: 'inherit' })
+  binary = join(dir, 'release', process.platform === 'win32' ? 'mapout.exe' : 'mapout')
+  destination = join(dir, 'npm')
+}
 if (!binary || !destination || (target && !Object.hasOwn(platforms, target))) {
-  throw Error('Usage: node npm/pack.mjs BINARY OUTPUT_DIRECTORY [RUST_TARGET]')
+  throw Error('Usage: node npm/pack.mjs [BINARY OUTPUT_DIRECTORY [RUST_TARGET]]')
 }
 const [os, cpu] = platforms[target] ?? [process.platform, process.arch]
 const exe = os === 'win32' ? 'mapout.exe' : 'mapout'

@@ -16,16 +16,17 @@ struct Spec {
 const SPECS: [Spec; 4] = [
     Spec {
         name: "map",
-        description: "Ranked files and signatures, optionally limited to a path.",
+        description: "Ranked files and signatures.",
         fields: &[("path", "string")],
     },
     Spec {
         name: "find",
-        description: "NAME, Class.method or path:line (spaces between names). Uses, body for source, guesses for possible uses, pack for edits with imports and tests.",
+        description: "NAME Class.method path:line (spaces). body, guesses, pack or session ID for new source incl path:1-20.",
         fields: &[
             ("name", "string"),
             ("body", "boolean"),
             ("pack", "boolean"),
+            ("session", "string"),
             ("guesses", "boolean"),
         ],
     },

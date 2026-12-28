@@ -497,3 +497,181 @@ def test_calc():
         assert!(!run(dir, &["find", "--pack", "calc", flag]).status.success());
     }
 }
+
+#[test]
+fn session_splits_ranges_and_invalidates_changed_cpp() {
+    let p = project(
+        "=== cache.cc
+// first
+class Cache {
+ public:
+  int Size() { return 1; }
+};
+// last
+",
+    );
+    let read = |id: &str, name: &str| {
+        let o = run(p.root(), &["find", "--session", id, name]);
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        text(&o.stdout)
+    };
+    assert!(read("task-a", "Cache.Size").contains("return 1;"));
+    let more = read("task-a", "cache.cc:1-6");
+    assert!(
+        more.contains("// first") && more.contains("// last"),
+        "{more}"
+    );
+    assert!(!more.contains("return 1;"));
+    assert!(read("task-a", "cache.cc:2-5").contains("4 lines already shown"));
+    assert!(read("task-b", "cache.cc:2-5").contains("return 1;"));
+    p.write(
+        "cache.cc",
+        "class Cache { public: int Size() { return 2; } };\n",
+    );
+    assert!(read("task-a", "Cache.Size").contains("return 2;"));
+    let cache = p.root().join(".mapout/seen.bin");
+    std::fs::write(&cache, b"corrupt").unwrap();
+    assert!(read("task-a", "Cache.Size").contains("return 2;"));
+    assert!(run(p.root(), &["remove"]).status.success());
+    assert!(!cache.exists());
+}
+
+#[test]
+fn session_limits_are_resumable_and_scoped_to_indexed_source() {
+    let p = project(
+        "=== lib.py
+# marker_01
+# marker_02
+# marker_03
+# marker_04
+# marker_05
+# marker_06
+# marker_07
+# marker_08
+# marker_09
+# marker_10
+# marker_11
+# marker_12
+# marker_13
+# marker_14
+# marker_15
+# marker_16
+# marker_17
+# marker_18
+# marker_19
+# marker_20
+=== .gitignore
+ignored.py
+=== ignored.py
+secret=1
+=== .env
+TEST=secret
+",
+    );
+    let mut all = String::new();
+    for _ in 0..6 {
+        let o = run(
+            p.root(),
+            &[
+                "find",
+                "--session",
+                "read1",
+                "lib.py:1-20",
+                "lib.py:2-6",
+                "--limit",
+                "50",
+            ],
+        );
+        let page = text(&o.stdout);
+        assert!(mapout::render::tokens(&page) <= 50, "{page}");
+        all.push_str(&page);
+    }
+    for i in 1..=20 {
+        assert_eq!(all.matches(&format!("marker_{i:02}")).count(), 1, "{all}");
+    }
+    for path in [
+        "lib.py:3-1",
+        "lib.py:0-1",
+        ".env:1-3",
+        "ignored.py:1-2",
+        "../lib.py:1-2",
+    ] {
+        let o = run(p.root(), &["find", "--session", "other", path]);
+        assert!(!o.status.success(), "{path}");
+    }
+}
+
+#[test]
+fn session_shares_redacted_coverage_across_cli_and_mcp() {
+    let p = project(
+        "=== demo.py
+def check():
+    token = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz'
+    return token
+",
+    );
+    let mut command = mapout(p.root());
+    command.arg("mcp");
+    let replies = session(
+        command,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"check","session":"private-id"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find","arguments":{"name":"check","session":"private-id","pack":true}}}"#,
+        ],
+    );
+    assert!(replies[0].to_string().contains("return token"));
+    assert!(!replies[0].to_string().contains("1234567890"));
+    assert_eq!(replies[1]["result"]["isError"], true);
+    let out = run(
+        p.root(),
+        &["read", "--session", "private-id", "demo.py:1-3"],
+    );
+    assert!(text(&out.stdout).contains("3 lines already shown"));
+    let bytes = std::fs::read(p.root().join(".mapout/seen.bin")).unwrap();
+    let body = String::from_utf8_lossy(&bytes);
+    for word in ["private-id", "1234567890", "return token", "demo.py"] {
+        assert!(!body.contains(word));
+    }
+}
+
+#[test]
+fn session_batches_mcp_ranges_and_preserves_spaces_in_a_single_path() {
+    let p = project(
+        "=== a.cc
+int first;
+int middle;
+int last;
+=== a b.cc
+int spaced;
+",
+    );
+    let mut command = mapout(p.root());
+    command.arg("mcp");
+    let replies = session(
+        command,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"a.cc:1-1 a.cc:3-3","session":"batch"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find","arguments":{"name":"a b.cc:1-1","session":"batch"}}}"#,
+        ],
+    );
+    let first = replies[0].to_string();
+    assert!(
+        first.contains("int first") && first.contains("int last") && !first.contains("middle"),
+        "{first}"
+    );
+    assert!(replies[1].to_string().contains("int spaced"));
+}
+
+#[test]
+fn session_returns_source_even_if_history_cannot_be_written() {
+    let p = small();
+    let root = p.root().join("my app");
+    std::fs::create_dir(root.join(".mapout/seen.bin")).unwrap();
+    let out = run(&root, &["find", "--session", "id", "one"]);
+    assert!(out.status.success());
+    let answer = text(&out.stdout);
+    assert!(
+        answer.contains("history unavailable") && answer.contains("def one"),
+        "{answer}"
+    );
+}

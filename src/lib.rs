@@ -21,6 +21,7 @@ mod mentions;
 mod modules;
 mod proof;
 mod query;
+mod session;
 mod store;
 mod surface;
 mod walk;
@@ -160,6 +161,16 @@ impl Engine {
         self.settled(|engine| edit::find_edit(engine, names, None, limit, true))
     }
 
+    /// Return only source lines not yet delivered for this session and file version.
+    pub fn find_session(
+        &mut self,
+        names: &[String],
+        session: &str,
+        limit: usize,
+    ) -> Result<String> {
+        session::find(self, names, session, limit)
+    }
+
     /// The same for scripts: an object for one name, a list for several.
     pub fn find_json(&mut self, names: &[String]) -> Result<Value> {
         self.settled(|engine| find::find_json(engine, names))
@@ -210,6 +221,16 @@ impl Engine {
         match tool {
             "map" => self.map(text("path"), budget(MAP_LIMIT)),
             "find" => {
+                if let Some(session) = text("session") {
+                    if is_set("pack") || is_set("body") || is_set("guesses") {
+                        bail!("session cannot be combined with pack, body or guesses");
+                    }
+                    return self.find_session(
+                        &[text("name").unwrap_or("").to_owned()],
+                        session,
+                        budget(PACK_LIMIT),
+                    );
+                }
                 if is_set("pack") {
                     if is_set("body") || is_set("guesses") {
                         bail!("pack cannot be combined with body or guesses");
