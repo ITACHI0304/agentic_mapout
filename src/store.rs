@@ -233,8 +233,10 @@ pub fn save(root: &Path, files: &[Arc<FileFacts>]) -> Result<()> {
     }
     let lengths: Vec<u32> = blobs.iter().map(|b| b.len() as u32).collect();
     let mut body = postcard::to_stdvec(&lengths)?;
-    body.reserve(blobs.iter().map(Vec::len).sum());
-    blobs.iter().for_each(|b| body.extend_from_slice(b));
+    body.reserve_exact(blobs.iter().map(Vec::len).sum());
+    for blob in blobs {
+        body.extend_from_slice(&blob);
+    }
 
     save_cache(root, &index_file(root), &body)
 }

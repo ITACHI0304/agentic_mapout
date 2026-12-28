@@ -14,7 +14,7 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-It is one program with no background process, no account and no network use. It reads Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Only small regression cases have been measured for those languages.
+It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Only small regression cases have been measured for those languages.
 
 ## One-time setup
 
@@ -133,7 +133,15 @@ On an Apple silicon Mac, the offline archive was **3.35 MiB** and the installed 
 
 The CLI exits after each command. An MCP client can keep its server alive between calls. These are measurements for the native program alone, excluding the agent and model. Larger projects and multiple clients may use more. [Measurements](bench/agent/footprint.csv) and [method](bench/agent/THREE_WAY.md#resource-use).
 
+### Larger repositories
+
+On CPython, median peak RAM for a warm packed lookup fell from **212 to 199 MiB**. On VS Code it fell from **889 to 821 MiB**. Median lookup time changed by less than 1 ms on each repository. CodeGraph used about 75–77 MiB and git grep used 10–28 MiB for narrower lookups. These are separate native CLI commands. When building a fresh index, mapout reached a median peak of 514 MiB on CPython and 1,463 MiB on VS Code.
+
 ## Results
+
+In **12 read-only navigation sessions** on CPython and VS Code, all three workflows answered every question correctly. Astra 6.3 medium used **105,285 total tokens with mapout**, 103,627 with CodeGraph and 89,894 with grep and rg. Average times were within 0.1 seconds of each other. For a known identifier and a short answer, try grep first. [Large repository measurements and limitations](bench/RESULTS.md#large-repository-navigation-and-memory)
+
+### Multi-file edits
 
 We ran 18 Astra 6.3 medium sessions on Django, Hono and LevelDB, followed by six fresh mapout sessions with the final CLI and updated guidance. The follow-up reused the original controls. Each row covers two runs per project. All 24 changes passed focused behavior checks and changed test files.
 

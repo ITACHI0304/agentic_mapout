@@ -731,7 +731,13 @@ mod bounded {
                 if let Some(len) = known {
                     reserve::<A::Error>(len, elem_size)?;
                 }
-                let cap = known.map_or(0, |n| n.min(4096 / elem_size.max(1)));
+                // Postcard gives an exact length. Only preallocate it after
+                // reserve validated the per-blob byte and item budgets above.
+                let cap = match (known, BUDGET.get()) {
+                    (Some(n), Some(_)) => n,
+                    (Some(n), None) => n.min(4096 / elem_size.max(1)),
+                    (None, _) => 0,
+                };
                 let mut out = Vec::with_capacity(cap);
                 let mut seen = 0usize;
                 while let Some(item) = seq.next_element::<T>()? {

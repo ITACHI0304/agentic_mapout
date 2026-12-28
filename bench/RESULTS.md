@@ -2,6 +2,54 @@
 
 Measured on 27–28 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Large repository navigation and memory
+
+We compared release builds before (45ed188) and after tightening allocation. Mapout now allocates decoded arrays from validated lengths, trims spare capacity in parsed facts and releases temporary buffers while assembling the index. All 182 JSON reference queries on Django, Hono and LevelDB returned byte-identical results. On CPython and VS Code the two builds also returned identical initial map and packed query output in the paired probe.
+
+### Navigation with Astra 6.3 medium
+
+Two fresh read-only sessions per task and tool traced bracketed hosts in CPython and malformed percent decoding in VS Code. Each answer needed all seven fields correct, including definition and test locations and a behavior check. We checked the commands in the event logs for assigned tool use. All three workflows allowed ordinary shell reads. Agents were required to use their assigned tool, so these results do not measure automatic routing.
+
+| Workflow | CPython tokens | VS Code tokens | Total | Uncached input + output | Calls | Mean seconds | Correct |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| grep / rg | 39,382 | 50,512 | 89,894 | 11,992 | 5 | 13.28 | 4/4 |
+| CodeGraph | 40,921 | 62,706 | 103,627 | 14,487 | 6 | 13.22 | 4/4 |
+| mapout | 52,866 | 52,419 | 105,285 | 15,648 | 6 | 13.31 | 4/4 |
+
+[Raw session metrics](agent/large-runs.csv) include cached input in total tokens. The three workflows ran concurrently within each round on prebuilt indexes. Small timing differences are inconclusive. An extra call mattered on CPython, where one mapout session followed a packed read with a separate grep for test locations. A single named lookup can be cheaper with grep. These two tasks cannot establish a general accuracy or cost ranking.
+
+### CLI memory and timing
+
+Peak resident memory from wait4 covers the direct CLI process only. It excludes the agent, model, other processes and any persistent MCP server. Warm means an existing index with a new process each time. The five alternating warm probes searched for urlsplit or percentDecode. The outputs differ in scope. CodeGraph received a known file, git grep searched matching language files, and mapout returned packed source with no file hint.
+
+| Project | Tool | Warm peak MiB (median) | Warm ms (median) |
+|---|---|---:|---:|
+| CPython | git grep | 9.6 | 25.3 |
+| CPython | CodeGraph | 76.8 | 76.7 |
+| CPython | mapout before → after | 211.9 → 198.5 | 316.4 → 317.1 |
+| VS Code | git grep | 28.4 | 157.4 |
+| VS Code | CodeGraph | 74.8 | 76.7 |
+| VS Code | mapout before → after | 888.9 → 821.0 | 345.6 → 345.0 |
+
+For fresh indexes, [four isolated alternating pairs](agent/large-isolated.csv) gave the following medians. Each build started without a mapout index. Filesystem caches were left intact.
+
+| Project | Peak MiB before → after | Seconds before → after | CodeGraph setup (one run) |
+|---|---:|---:|---:|
+| CPython | 516 → 514 | 1.725 → 1.729 | 4,766 MiB, 39.05 s |
+| VS Code | 1,477 → 1,463 | 6.174 → 6.016 | 6,618 MiB, 202.25 s |
+
+Cold RAM differences were small relative to run-to-run variation. The [initial probe and repeats](agent/large-memory.csv) include five builds per mapout version, some overlapping tests and agent work. Those medians were slower after the change (1.98 → 2.33 s and 6.07 → 6.65 s), prompting the isolated repeat. Use a fresh ROOT with the same checkout layout to repeat setup separately. No setup is needed for grep.
+
+### Reproduction
+
+Use disposable clean clones of [CPython](https://github.com/python/cpython/tree/d9b9d9028f62c37da93264e3c9b49fa0bbf8a413) and [VS Code](https://github.com/microsoft/vscode/tree/d08eaec48943b0e5b29966b65fe53a7b09af2785) under an external directory named by ROOT. Name the eight directories by joining cpython or vscode with before, after, codegraph or grep using a hyphen. Set OLD and NEW to the respective release executables in separate directories and CG to CodeGraph 1.6.7. Run from the project root. The last command sends public source snippets to the model and consumes signed-in ChatGPT allowance. Use an unused external path for LOGS and keep raw logs private.
+
+```sh
+python3 bench/agent/large.py --root "$ROOT" --before "$OLD" --after "$NEW" --codegraph "$CG"
+python3 bench/agent/large.py --root "$ROOT" --before "$OLD" --after "$NEW" --codegraph "$CG" --repeat-setup
+python3 bench/agent/large_agent.py --root "$ROOT" --after "$NEW" --codegraph "$CG" --out "$LOGS" --use-chatgpt-allowance
+```
+
 ## Three-way coding benchmark
 
 We tested three multi-file changes with GPT-6.3-Astra at medium effort on the same Mac. Each project had two fresh sessions per tool. The controls used ordinary shell tools, including grep and rg. Each graph arm had the same shell tools plus a prebuilt graph and a short tool-specific hint. All agents used their assigned tool. We verified usage against the CLI event logs and kept failures in the comparison. See [the reproduction instructions](agent/THREE_WAY.md) and [18 original measurements](agent/three-way.csv).

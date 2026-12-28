@@ -1,0 +1,17 @@
+project,arm,stage,rep,seconds,rss_bytes,output_bytes
+cpython,after,setup,1,1.7164,537526272,172
+cpython,before,setup,1,1.7119,548585472,172
+cpython,before,setup,2,1.7087,538050560,172
+cpython,after,setup,2,1.7418,539639808,172
+cpython,after,setup,3,1.7871,528973824,172
+cpython,before,setup,3,1.7383,519602176,172
+cpython,before,setup,4,1.7865,544505856,172
+cpython,after,setup,4,1.6768,542343168,172
+vscode,after,setup,1,6.3391,1539620864,172
+vscode,before,setup,1,6.3891,1505116160,172
+vscode,before,setup,2,5.9352,1503854592,172
+vscode,after,setup,2,5.8813,1533181952,172
+vscode,after,setup,3,5.9611,1534443520,172
+vscode,before,setup,3,6.0186,1591525376,172
+vscode,before,setup,4,6.3301,1600110592,172
+vscode,after,setup,4,6.07,1529495552,172

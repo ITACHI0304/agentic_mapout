@@ -1,0 +1,13 @@
+project,arm,rep,seconds,tokens,cached_input,calls,correct
+cpython,after,1,13.15,20823,16913,1,1
+cpython,codegraph,1,11.39,20454,16917,1,1
+cpython,grep,1,17.25,19697,16911,1,1
+vscode,after,1,11.26,20599,16962,1,1
+vscode,codegraph,1,14.37,30836,27394,2,1
+vscode,grep,1,14.0,30380,27119,2,1
+cpython,after,2,14.7,32043,27886,2,1
+cpython,codegraph,2,10.64,20467,16917,1,1
+cpython,grep,2,11.68,19685,16911,1,1
+vscode,after,2,14.14,31820,27876,2,1
+vscode,codegraph,2,16.5,31870,27912,2,1
+vscode,grep,2,10.19,20132,16961,1,1

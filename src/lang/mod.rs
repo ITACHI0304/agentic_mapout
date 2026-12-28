@@ -797,6 +797,10 @@ impl<'s> Cx<'s> {
                 fix(sym);
             }
         }
+        // These arrays stay resident for the life of the graph.
+        self.tys.shrink_to_fit();
+        self.defs.shrink_to_fit();
+        self.refs.shrink_to_fit();
         FileFacts {
             path: path.to_string(),
             lang: self.lang,
