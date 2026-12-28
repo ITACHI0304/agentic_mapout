@@ -8,6 +8,56 @@ We tested three multi-file changes with GPT-6.3-Astra at medium effort on the sa
 
 The Django task added gzip settings across middleware and synchronous and asynchronous streams. The Hono task added field and byte limits to TypeScript form parsing and a typed request method. The LevelDB task added cache counters across the sharded C++ implementation, public headers and C bindings. All 18 changes passed focused behavior checks and changed test files. Unmodified versions failed those checks. This does not establish production correctness. We did not run all upstream suites or prove thread safety.
 
+### Session-aware comparison, 28 December
+
+We ran [18 new sessions](agent/session.csv) using the pinned tasks, Astra 6.3 medium and the same grouping advice for all three tools. A previous attempt was interrupted and its temporary logs were lost. The replacement used all fresh checkouts and clarified that agents should use shell tools for documentation. No incomplete trials are mixed into the totals. Each row covers six tasks. Mean elapsed time excludes index setup. Total tokens count cached input, uncached input and output once.
+
+| Workflow | Passed | Total tokens | Uncached input + output | Calls | Mean seconds | Setup seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Plain search | 6/6 | 816,888 | 104,393 | 38 | 88.44 | 0 |
+| CodeGraph | 6/6 | 776,870 | 98,410 | 37 | 83.86 | 5.255 |
+| Session reads | 6/6 | 971,549 | 101,518 | 50 | 96.41 | 0.421 |
+
+Each cell below gives the combined tokens and calls from two sessions.
+
+| Project | Plain search | CodeGraph | Session reads |
+|---|---:|---:|---:|
+| Django | 218,110 / 12 | 168,483 / 9 | 235,959 / 13 |
+| Hono | 370,997 / 16 | 314,480 / 15 | 368,598 / 19 |
+| LevelDB | 227,781 / 10 | 293,907 / 13 | 366,992 / 18 |
+
+Requiring session reads used 18.9% more total tokens than plain search and 25.1% more than CodeGraph. Mapout returned fewer shell bytes (144,739 versus 168,595 and 155,392) but made more calls. Across all shell programs the exact repeated-line counts were 5,476 bytes for mapout, 3,809 for plain search and 3,046 for CodeGraph. The session cache sees only mapout session requests. It cannot remove repetitions in tests, diffs or other tools.
+
+The 17 recorded `find --session` commands replayed identically on the final build. One Hono agent also attempted `mapout read`, opened help and retried with `find`. That failed command remains in the counts. The final build accepts `read` as an alias. See [the benchmark procedure](agent/THREE_WAY.md#session-aware-source-reads) for the changes between builds.
+
+### Follow-up with agent choice
+
+In [six follow-up sessions](agent/adaptive.csv), we tested the final build with instructions to choose packed source for a single read or session mode for overlap. This exploratory comparison reuses the same controls above. All six passed. Each agent started with `--pack`. One LevelDB agent then used `--session` once. The result measures the combined workflow, including agent decisions. Session coverage only starts with a session request.
+
+| Project | Total tokens | Uncached input + output | Calls | Mean seconds |
+|---|---:|---:|---:|---:|
+| Django | 191,098 | 25,971 | 11 | 76.16 |
+| Hono | 304,007 | 33,630 | 16 | 98.22 |
+| LevelDB | 319,780 | 29,600 | 17 | 78.64 |
+| Combined | 814,885 | 89,201 | 44 | 84.34 |
+
+Mean setup took 0.348 seconds. Compared with requiring session reads, total tokens fell 16.1% and repeated shell bytes fell from 5,476 to 3,904. Plain search had 3,809 repeated bytes and CodeGraph had 3,046. Mapout used 2,003 fewer total tokens than plain search (0.25%) and 38,015 more than CodeGraph (4.9%). Excluding cached input, it used 14.6% fewer than plain search and 9.4% fewer than CodeGraph. The 0.25% margin is small compared with the variation between runs.
+
+Mapout won four of six pairs against plain search and two against CodeGraph on total tokens. Leaving out one project at a time changed the result against plain search from 14.6% more tokens to 16.0% fewer. Against CodeGraph all three subsets used more tokens. On LevelDB, even with fewer uncached tokens, the 17 tool calls exceeded both controls. The second plain search run completed the change in three calls and passed the same checks.
+
+### LevelDB repeated source check
+
+We replayed two C++ lookups followed by overlapping implementation ranges from the earlier LevelDB tasks. Each case used a new session ID per call as a control, then reused one ID across calls. In the three-call version the final request deliberately repeats the initial symbol list. Every distinct location and its source text matched the control. The [replay script and protocol](agent/THREE_WAY.md#session-aware-source-reads) use a large output limit to avoid truncation.
+
+| Case | Calls | Unique lines | Repeated lines, fresh IDs | Repeated lines, shared ID | Output bytes, fresh IDs | Output bytes, shared ID |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 2 | 422 | 4 | 0 | 12,827 | 12,791 |
+| 1 | 3 | 422 | 60 | 0 | 14,682 | 12,814 |
+| 2 | 2 | 464 | 7 | 0 | 14,753 | 14,611 |
+| 2 | 3 | 464 | 323 | 0 | 25,281 | 14,635 |
+
+With small overlaps the response shrank by less than 1%. With a deliberate repeat the reduction was 12.7% and 42.1%. These are bytes in source responses. The session cache cannot remove content already in a model's context or suppress lines returned by other programs. Regular JSON reference queries for all 182 symbols returned byte-identical answers across the packed, session and final builds.
+
 ### Packed source comparison, 28 December
 
 We ran [18 new sessions](agent/packed.csv) with Codex CLI 0.180.0 and the same pinned projects and graders. All groups received the same extra advice about batching reads, edits and verification. The mapout group used `find --pack` once in the first shell command. The CLI grouped requested source, sample imports and relevant test excerpts. Each of the six packed responses matched a replay with revision `42b33d5`. All 182 reference lookups also matched the previous release build byte for byte.

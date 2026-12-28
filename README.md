@@ -16,57 +16,65 @@ calls Store._load:8
 
 It is one program with no background process, no account and no network use. It reads Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Only small regression cases have been measured for those languages.
 
-## Install in one project
+## One-time setup
 
-This branch is a preview. It requires repository access. No package has been published to the npm registry. Run commands from the root of the project you want to explore.
-
-### With Rust 1.90 or newer
+The preview ships as a platform-specific npm archive. There is no public registry package yet. Once you have the archive, run **one command from the root of a trusted project** with Node 18+ and npm. This example uses the Apple silicon archive in the parent directory.
 
 ```sh
-cargo install --locked --git https://github.com/ITACHI0304/agentic_mapout --rev 42b33d5003709b37ceab9c4a8b5ca786c943009f --root .mapout mapout
-.mapout/bin/mapout init --dry-run
+npx --offline -y ../mapout-darwin-arm64.tgz setup
+```
+
+Use the matching archive for macOS (`darwin-arm64` or `darwin-x64`), Linux (`linux-arm64` or `linux-x64`) or Windows (`win32-x64`). Setup copies the native program to `.mapout/bin/` and runs `init`. It leaves the application's package manifest alone and refuses to overwrite a different executable. No npm account, registry download or background installer is required. The installed binary works independently of Node and npm's cache.
+
+Reopen your agent and approve project trust or the MCP server if prompted. You can now ask it to **map the project, show where a method is called and identify tests affected by a change**. The agent starts mapout on demand. Indexing happens on the first query. The commands below are optional examples.
+
+<details>
+<summary>Build the archive or install from source</summary>
+
+From a checkout of this branch with Rust 1.90+ and Node 18+, build the native archive for your own platform. The release workflow also creates these archives and checksums for tagged builds.
+
+```sh
+node npm/pack.mjs
+```
+
+This builds the release executable and writes the platform archive to `target/npm/`. Share that archive directly. These archives are marked private to prevent accidental registry publication.
+
+To make a Rust source package, run `cargo package`. To install from a checkout next to your project, run these commands in the target project.
+
+```sh
+cargo install --path ../agentic_mapout --root .mapout --locked
 .mapout/bin/mapout init
+```
+
+On Windows use `.\.mapout\bin\mapout.exe`. The [Unix](install.sh) and [PowerShell](install.ps1) installers require GitHub release assets.
+
+</details>
+
+## What the agent sees
+
+Setup writes project-local MCP settings for Codex, Claude Code, Cursor and Antigravity, plus Gemini CLI when `.gemini/` exists. It adds a short instruction block to `AGENTS.md` and `CLAUDE.md`. Review the files flagged as machine-specific before committing. The index is local. Source returned to your agent is subject to that agent's data-handling settings.
+
+For a one-shot edit, MCP `find` accepts `{"name":"Store.get Store.save","pack":true}`. For overlapping reads, use a unique session ID per task. In this example the second read excludes any lines already returned from the same file version.
+
+```json
+{"name":"LRUCache.TotalCharge","session":"cache-review-47"}
+```
+```json
+{"name":"util/cache.cc:150-190","session":"cache-review-47"}
+```
+
+The CLI equivalent uses the local executable. The map is a ranked text outline.
+
+```sh
 .mapout/bin/mapout map --limit 400
+.mapout/bin/mapout find --session cache-review-47 LRUCache.TotalCharge
+.mapout/bin/mapout find --session cache-review-47 util/cache.cc:150-190
+.mapout/bin/mapout impact LRUCache.TotalCharge
 ```
 
-On Windows use `.\.mapout\bin\mapout.exe`. The examples below use `mapout` for brevity. Keep using the local path unless you put the binary on PATH.
+Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files. The examples below abbreviate the executable path as `mapout`.
 
-### With npm and a built tarball
-
-The npm archive bundles the native program, has no install scripts and works offline. Choose the file matching your OS and CPU. For example, on Apple silicon, save the archive outside your repository and run the following from the project root.
-
-```sh
-npm install --offline --prefix .mapout --no-save --package-lock=false --ignore-scripts --no-audit --no-fund ../mapout-darwin-arm64.tgz
-npm exec --offline --prefix .mapout -- mapout init
-npm exec --offline --prefix .mapout -- mapout map --limit 400
-```
-
-This keeps dependencies under `.mapout/` without modifying your app's package manifest. The release workflow builds archives for macOS and Linux on arm64 and x64, and Windows on x64. Until a tagged release is available, build the tarball once from a checkout of this branch with Rust and Node 18+ and share it with users on the same platform.
-
-```sh
-cargo build --release --locked
-node npm/pack.mjs target/release/mapout target/npm
-```
-
-Use `target/release/mapout.exe` on Windows. The [Unix](install.sh) and [PowerShell](install.ps1) installers need GitHub release assets.
-
-## Connect your agent
-
-1. Run `mapout init` once in a trusted project. It writes project-local MCP settings for Codex, Claude Code, Cursor and Antigravity, plus Gemini CLI when `.gemini/` exists. It adds a short instruction block to `AGENTS.md` and `CLAUDE.md`. Review the paths it flags as machine-specific before committing anything.
-2. Reopen the agent in that project and enable the mapout MCP server if prompted. The client starts `mapout mcp` on demand. No separate service or manual indexing step is required.
-3. Try asking the agent to **map the project, show the code and tests for Store.get and Store.save together, then check the impact of changing Store.get**. Substitute your own symbol names.
-
-The map is a ranked text outline. To inspect the same information directly, run
-
-```sh
-mapout map --limit 400
-mapout find --pack Store.get Store.save
-mapout impact Store.get
-```
-
-In MCP, call `find` with `{"name":"Store.get Store.save","pack":true}`. Read missing ranges only, group related edits and run focused checks together. A test excerpt is a starting point. Run the tests before relying on the change.
-
-Use `mapout remove --dry-run` to preview cleanup. `mapout remove` removes managed configuration and the index. Installed binaries and npm dependencies remain in place.
+`mapout remove --dry-run` previews cleanup. `mapout remove` removes managed configuration, the index and session history. The installed program stays in place.
 
 ## Commands
 
@@ -83,6 +91,7 @@ Names can be written as `get`, `Store.get`, `src/store.py:get` or `src/store.py:
 Useful options:
 
 - `--limit N`: most tokens to print. Each answer says what it left out.
+- `find --session ID` accepts names and inclusive `path:LO-HI` ranges for indexed source. The default limit is 2,200 estimated tokens. Repeat a truncated request to continue or increase the limit for a very long line. Use one reader at a time per task. Concurrent writes may cause repeated output.
 - `find --pack` batches definitions, up to two test excerpts and sample import lines from up to four source files. It reserves space for definitions first and defaults to 2,200 estimated tokens. Excerpts may be incomplete, especially multiline imports. Use a narrower query when source is omitted.
 - `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
 - `find --edit --match 'old=True' save` includes lines containing that literal text at resolved non-test calls to `save`.
@@ -112,21 +121,36 @@ For Python, JavaScript and TypeScript, `complete list` means that every place wh
 - Passwords, tokens and keys that it recognises in code are replaced with `[redacted]` before anything is saved or printed. No pattern catches every secret, so do not rely on this to clean a repository.
 - Files over 1 MB, minified, generated and binary files are not indexed, and answers mention them when it matters.
 
+## Disk and memory
+
+On an Apple silicon Mac, the offline archive was **3.35 MiB** and the installed native program **14.32 MiB** per project. A fresh npm cache used about 17.7 MiB separately. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
+
+| Project | Index on disk | Initial indexing peak RAM | Warm CLI peak RAM | MCP RAM after 21 queries |
+|---|---:|---:|---:|---:|
+| LevelDB | 0.61 MiB | 23 MiB | 36 MiB | 39 MiB |
+| Hono | 2.03 MiB | 144 MiB | 50 MiB | 60 MiB |
+| Django | 11.63 MiB | 246 MiB | 95 MiB | 97 MiB |
+
+The CLI exits after each command. An MCP client can keep its server alive between calls. These are measurements for the native program alone, excluding the agent and model. Larger projects and multiple clients may use more. [Measurements](bench/agent/footprint.csv) and [method](bench/agent/THREE_WAY.md#resource-use).
+
 ## Results
 
-In 18 fresh Astra 6.3 medium sessions, agents changed Django (Python), Hono (TypeScript) and LevelDB (C++ and C). Each workflow ran twice per project. All passed focused behavior checks and changed tests.
+We ran 18 Astra 6.3 medium sessions on Django, Hono and LevelDB, followed by six fresh mapout sessions with the final CLI and updated guidance. The follow-up reused the original controls. Each row covers two runs per project. All 24 changes passed focused behavior checks and changed test files.
 
 | Workflow | Total tokens | Uncached input + output | Calls | Mean seconds |
 |---|---:|---:|---:|---:|
-| Plain search (grep and rg) | 795,493 | 100,171 | 38 | 85.32 |
-| CodeGraph 1.6.7 + shell | 820,095 | 102,529 | 39 | 90.96 |
-| mapout `find --pack` + shell | **759,181** | **89,733** | 40 | **79.02** |
+| Plain search (grep and rg) | 816,888 | 104,393 | 38 | 88.44 |
+| CodeGraph 1.6.7 + shell | 776,870 | 98,410 | 37 | 83.86 |
+| mapout with session reads required | 971,549 | 101,518 | 50 | 96.41 |
+| mapout with agent choice | 814,885 | 89,201 | 44 | 84.34 |
 
-Mapout used **4.6% fewer total tokens than plain search and 7.4% fewer than CodeGraph**. It used more calls overall and more total tokens on LevelDB. Timing excludes index setup. Earlier rounds showed inconsistent savings. This sample is too small to predict the savings on your code.
+**Use a packed read for a one-shot edit. Use a session when the next query will overlap the last one.** Across two controlled C++ replays, the session returned every distinct source line and no duplicate locations. Requiring it on every task led to more calls. The follow-up used 0.25% fewer total tokens than plain search and 4.9% more than CodeGraph. Excluding cached input, it used 14.6% and 9.4% fewer respectively. Time excludes index setup.
+
+On LevelDB the follow-up still used more total tokens than either control. The earlier packed round beat both controls overall, so these small samples do not establish consistent whole-task savings.
 
 In a separate test of 182 symbols, mapout had the highest mean per-symbol F1 on each project. Exact references can still miss callers. On Hono they recovered 40.6% of reference lines, compared with 94.8% for plain search. Check possible uses and search text before a broad migration.
 
-[Results and limitations](bench/RESULTS.md) · [Individual measurements](bench/agent/packed.csv) · [Reproduce the experiment](bench/agent/THREE_WAY.md)
+[Results and limitations](bench/RESULTS.md) · [Three-way measurements](bench/agent/session.csv) · [Follow-up](bench/agent/adaptive.csv) · [Reproduce the experiment](bench/agent/THREE_WAY.md)
 
 ## Development
 

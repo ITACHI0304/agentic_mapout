@@ -98,3 +98,17 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(row["shell_bytes"], len(output.encode()) * 2)
         self.assertEqual(row["repeated_bytes"], len(line.rstrip().encode()) * 2)
         self.assertNotIn("private", json.dumps(row))
+
+
+class FollowupTests(unittest.TestCase):
+    def test_replaces_only_the_whole_mapout_arm(self):
+        import savings
+
+        controls = [{"tool": tool} for tool in ("codegraph", "grep")]
+        new = [{"tool": "mapout", "passed": 0}]
+        self.assertEqual(
+            savings.followup([*controls, {"tool": "mapout", "passed": 1}], new),
+            [*controls, *new],
+        )
+        with self.assertRaises(ValueError):
+            savings.followup(controls, [*new, controls[0]])

@@ -87,3 +87,39 @@ Two research ideas informed this approach. [LLM-Tool Compiler](https://arxiv.org
 * Pair by project and repetition. Count a mapout win when it passes and uses fewer tokens. Recompute aggregate savings three times, omitting one project each time. The range describes dependence on project selection. It is not a confidence interval.
 * `shell_bytes` sums UTF-8 bytes in completed command outputs. `repeated_bytes` counts exact lines seen in a previous command in that session, excluding line separators and lines under 24 bytes after trimming. Identical lines can be legitimate in different files. These counts exclude tool inputs and patch events and cannot measure the full model context.
 * The raw logs can contain paths, code and tool output. Publish only the numeric export. Recompute the reported comparison offline with `python3.13 -B bench/agent/savings.py bench/agent/packed.csv`.
+
+## Session-aware source reads
+
+Use the same public revisions, tasks, controls and checks as the packed comparison. The session flag changes the mapout hint to request a shared ID across source reads. It also clarifies that documentation is outside the source index. The following live comparison consumes ChatGPT allowance. Use the same environment and `ARGS` defined above.
+
+```sh
+python3.13 -B bench/agent/compare.py "${ARGS[@]}" --mapout "$REVISED" --out "$OUT/session" --session --use-chatgpt-allowance
+python3.13 -B bench/agent/grade_compare.py "$OUT/session" --deps "$DEPS"
+python3.13 -B bench/agent/summary_compare.py "$OUT/session" --include-output > "$OUT/session.csv"
+python3.13 -B bench/agent/savings.py "$OUT/session.csv"
+```
+
+To isolate the effect of remembering previously returned ranges, run the following offline check on an unmodified copy. It uses the two LevelDB symbol lists and overlapping implementation ranges observed during the packed comparison. It then adds a third request repeating the original list as a stress test. For each sequence it compares a new ID per request with one ID across requests. It checks equality of every distinct (file, line, source) tuple. The columns give case, calls, unique locations, repeated locations with fresh IDs, repeated locations with a shared ID, bytes with fresh IDs and bytes with a shared ID. These are output bytes, separate from measured model tokens. The high output limit isolates suppression from truncation.
+
+```sh
+python3.13 -B bench/agent/overlap.py --mapout "$REVISED" --leveldb "$OUT/fixtures/leveldb-1-mapout/work"
+```
+
+## Resource use
+
+The [measurements](footprint.csv) are in bytes and come from the native program on macOS. The script creates fresh temporary checkouts of the three pinned revisions. It records peak resident memory via `wait4` for initial indexing and the median peak of three warm `find --pack` processes. It counts on-disk bytes after one session query. For MCP, it samples resident memory via `ps` after requests 1 and 21 in one process, and records the lifetime peak separately. Each request asks for the same packed source. These short runs do not establish a maximum footprint or rule out slow leaks. File cache, concurrency and allocator behavior can affect results.
+
+```sh
+python3.13 -B bench/agent/footprint.py --mapout "$REVISED" --repos "$REPOS"
+```
+
+## Choosing the read mode
+
+The session-only trial used the pre-fix binary (SHA-256 `7844c86ee5313b66eb198a3e3d7792747b68c011782612160881af48a6cf75a8`). Revision `167ce14` also accepts the `read` alias, fixes parsing of multiple MCP ranges, keeps source available if history cannot be saved and recommends choosing a mode based on the task. The CLI benchmark does not load project instructions. To test the recommendation explicitly, the follow-up uses the `--adaptive` prompt and six new mapout sessions. It keeps the same 12 control results and pairs by task and repetition. It is exploratory because we chose the guidance after viewing earlier runs.
+
+```sh
+python3.13 -B bench/agent/compare.py "${ARGS[@]}" --mapout "$REVISED" --out "$OUT/adaptive" --adaptive --use-chatgpt-allowance --only django-1-mapout django-2-mapout hono-1-mapout hono-2-mapout leveldb-1-mapout leveldb-2-mapout
+python3.13 -B bench/agent/grade_compare.py "$OUT/adaptive" --deps "$DEPS"
+python3.13 -B bench/agent/summary_compare.py "$OUT/adaptive" --include-output --mapout-only > "$OUT/adaptive.csv"
+python3.13 -B bench/agent/savings.py "$OUT/session.csv" --mapout-runs "$OUT/adaptive.csv"
+```

@@ -62,11 +62,27 @@ def analyze(rows, reps=2):
     return report
 
 
+def followup(original, replacement):
+    """Reuse every control and replace the entire mapout arm."""
+    controls = [row for row in original if row["tool"] != "mapout"]
+    replacement = list(replacement)
+    if any(row["tool"] != "mapout" for row in replacement):
+        raise ValueError("Expected only mapout trials in follow-up")
+    return controls + replacement
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("csv", type=Path)
     parser.add_argument("--reps", type=int, default=2)
+    parser.add_argument(
+        "--mapout-runs", type=Path, help="Separate complete mapout-only follow-up CSV"
+    )
     args = parser.parse_args()
     with args.csv.open(newline="") as f:
-        for arm, metrics in analyze(csv.DictReader(f), args.reps).items():
-            print(arm, metrics)
+        rows = list(csv.DictReader(f))
+    if args.mapout_runs:
+        with args.mapout_runs.open(newline="") as f:
+            rows = followup(rows, csv.DictReader(f))
+    for arm, metrics in analyze(rows, args.reps).items():
+        print(arm, metrics)

@@ -32,6 +32,10 @@ HINT = {
 ARMS = tuple(HINT)
 BATCH = """ Minimize round trips. Group independent reads, apply related edits together, then batch focused verification and git diff --check. Inspect only gaps and failures. Do not skip verification."""
 PACK = """ Use preindexed mapout find --pack NAME... once in your first call for definitions, sample imports and tests. Qualify Class.method. Avoid parallel searches for the same code."""
+SESSION = """ Use preindexed mapout find --session work NAME... in your first call alongside independent checks. Qualify Class.method. Batch overlapping source ranges (path:10-80) with the same session to skip seen lines. Use shell for docs."""
+
+
+ADAPTIVE = """ Use preindexed mapout in your first call with independent checks. Prefer one mapout find --pack NAME... for source, imports and tests. Qualify Class.method. For overlapping reads choose mapout find --session work NAME path:10-80 instead. Read only gaps."""
 
 
 def setup(root, task, arm, args, env):
@@ -73,10 +77,21 @@ def main():
         nargs="+",
         help="Run just the named trial IDs in a fresh output folder",
     )
-    ap.add_argument(
+    view = ap.add_mutually_exclusive_group()
+    view.add_argument(
         "--pack",
         action="store_true",
         help="Batch guidance for all arms and mapout's packed source view",
+    )
+    view.add_argument(
+        "--session",
+        action="store_true",
+        help="Use the packed comparison controls with session-aware source reads",
+    )
+    view.add_argument(
+        "--adaptive",
+        action="store_true",
+        help="Let the agent choose packed or overlapping reads",
     )
     args = ap.parse_args()
     if args.out.is_relative_to(
@@ -106,6 +121,8 @@ def main():
         "effort": "medium",
         "jobs": args.jobs,
         "pack": args.pack,
+        "session": args.session,
+        "adaptive": args.adaptive,
         "codex": sp.check_output([codex, "--version"], text=True).strip(),
         "codegraph": sp.check_output([args.codegraph, "--version"], text=True).strip(),
         "mapout_sha256": hashlib.sha256(args.mapout.read_bytes()).hexdigest(),
@@ -119,9 +136,10 @@ def main():
         child = env.copy()
         setup_seconds = setup(root, task, arm, args, child)
         prompt = TASKS[task] + COMMON + HINT[arm]
-        if args.pack:
+        if args.pack or args.session or args.adaptive:
+            hint = ADAPTIVE if args.adaptive else SESSION if args.session else PACK
             prompt = (
-                TASKS[task] + COMMON + BATCH + (PACK if arm == "mapout" else HINT[arm])
+                TASKS[task] + COMMON + BATCH + (hint if arm == "mapout" else HINT[arm])
             )
         (out / "prompt.txt").write_text(prompt)
         result = {
