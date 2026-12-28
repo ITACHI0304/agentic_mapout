@@ -675,3 +675,58 @@ fn session_returns_source_even_if_history_cannot_be_written() {
         "{answer}"
     );
 }
+
+#[test]
+fn navigation_is_independent_current_and_bounded() {
+    let p = small();
+    let dir = p.root().join("my app");
+    let lookup = |names: &[&str]| {
+        let out = mapout(&dir)
+            .args(["find", "--nav"])
+            .args(names)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    assert_eq!(
+        lookup(&["one", "two", "one"]),
+        "src/a.py:1-1 one\nsrc/a.py:2-2 two\n"
+    );
+    assert!(!dir.join(".mapout/index.bin").exists());
+    let cache = dir.join(".mapout/nav.bin");
+    std::fs::write(&cache, b"bad").unwrap();
+    assert!(lookup(&["one", "--body"]).contains("1 def one()"));
+    std::fs::write(
+        dir.join("src/a.py"),
+        "class A:\n    def m(self): pass\nclass B:\n    def m(self): pass\n",
+    )
+    .unwrap();
+    assert_eq!(lookup(&["A.m"]), "src/a.py:2-2 m\n");
+    assert_eq!(lookup(&["A.m", "m"]).lines().count(), 2);
+    assert!(lookup(&["one"]).contains("no exact definition"));
+    std::fs::rename(dir.join("src/a.py"), dir.join("src/b.py")).unwrap();
+    assert!(lookup(&["m"]).starts_with("src/b.py:"));
+    std::fs::remove_file(dir.join("src/b.py")).unwrap();
+    assert!(lookup(&["m"]).contains("no exact definition"));
+}
+
+#[test]
+fn navigation_filters_inside_definitions_without_repeating_lines() {
+    let p = project(
+        "=== x.py\nclass C:\n    def f(self):\n        return 42\ndef g():\n    return 17\n",
+    );
+    let out = run(
+        p.root(),
+        &["find", "--nav", "C", "C.f", "--lines", "return|pass"],
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let answer = text(&out.stdout);
+    assert_eq!(answer.matches("return 42").count(), 1);
+    assert!(!answer.contains("return 17"));
+    assert!(
+        !run(p.root(), &["find", "--nav", "C", "--lines", "["])
+            .status
+            .success()
+    );
+}

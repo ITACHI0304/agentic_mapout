@@ -44,6 +44,12 @@ enum Command {
         /// Batch definitions, sample imports and test excerpts in one read
         #[arg(long, conflicts_with_all = ["edit", "body", "guesses", "json"])]
         pack: bool,
+        /// Exact definition ranges without the reference graph. Add --body for numbered lines.
+        #[arg(long, conflicts_with_all=["pack","edit","session","guesses","json"])]
+        nav: bool,
+        /// Include only numbered lines matching this regular expression inside definitions
+        #[arg(long, requires = "nav", conflicts_with = "body", value_name = "REGEX")]
+        lines: Option<String>,
         /// Show new source only for names and path:LO-HI ranges. Use a unique ID per task.
         #[arg(long, value_name="ID", conflicts_with_all=["pack","edit","body","guesses","json"])]
         session: Option<String>,
@@ -131,6 +137,20 @@ fn run(cli: Cli) -> Result<String> {
         Command::Map { path, limit } => {
             engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))
         }
+        Command::Find {
+            names,
+            nav: true,
+            lines,
+            body,
+            limit,
+            ..
+        } => mapout::nav::find(
+            engine.root(),
+            &names,
+            body,
+            lines.as_deref(),
+            limit.limit.unwrap_or(800),
+        ),
         Command::Find {
             names,
             session: Some(id),

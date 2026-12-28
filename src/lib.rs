@@ -19,6 +19,7 @@ mod links;
 mod map;
 mod mentions;
 mod modules;
+pub mod nav;
 mod proof;
 mod query;
 mod session;

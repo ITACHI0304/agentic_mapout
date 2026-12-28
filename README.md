@@ -82,11 +82,20 @@ Only session reads share coverage. The CLI also accepts `mapout read` as an alia
 |---|---|
 | `mapout map [path]` | the files and symbols that matter most, or an outline of one file |
 | `mapout find <name>...` | where symbols are, their signatures, the code of each use, and what they call |
+| `mapout find --nav <name>...` | exact definition paths and line ranges without loading the reference graph |
 | `mapout impact` | what your uncommitted changes touch: callers, their callers, and tests |
 | `mapout impact <name>` | the same for one symbol |
 | `mapout surface` | ports, HTTP routes and names of environment variables |
 
 Names can be written as `get`, `Store.get`, `src/store.py:get` or `src/store.py:28`.
+
+For a navigation question, batch the names and the source check together. For example, in CPython this shows the definitions and the lines that split the fragment and query.
+
+```sh
+mapout find --nav urlsplit _urlsplit --lines 'fragment|query'
+```
+
+`--nav` is CLI-only. It accepts up to 32 exact names or immediate `Owner.method` pairs. Use `--body` for numbered nonblank source or `--lines REGEX` for matching lines within those ranges. The default budget is 800 estimated tokens. Multiple files can define the same name. Check the paths before editing. Use ordinary `find` for references, aliases and path queries, and grep for literal text such as test titles.
 
 Useful options:
 
@@ -133,13 +142,19 @@ On an Apple silicon Mac, the offline archive was **3.35 MiB** and the installed 
 
 The CLI exits after each command. An MCP client can keep its server alive between calls. These are measurements for the native program alone, excluding the agent and model. Larger projects and multiple clients may use more. [Measurements](bench/agent/footprint.csv) and [method](bench/agent/THREE_WAY.md#resource-use).
 
+The first `find --nav` builds a separate local definition index in `.mapout/nav.bin`. Later runs check the file listing, reparse changed or unsettled files and read source only for requested excerpts. The compact index is scanned for matches. Regular `find`, `--pack`, `impact` and MCP still use the full graph. Using both modes stores both indexes.
+
 ### Larger repositories
 
-On CPython, median peak RAM for a warm packed lookup fell from **212 to 199 MiB**. On VS Code it fell from **889 to 821 MiB**. Median lookup time changed by less than 1 ms on each repository. CodeGraph used about 75–77 MiB and git grep used 10–28 MiB for narrower lookups. These are separate native CLI commands. When building a fresh index, mapout reached a median peak of 514 MiB on CPython and 1,463 MiB on VS Code.
+For exact definitions, **`find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code** in median warm CLI measurements. With numbered source the figures were 38 and 57 MiB. The separate caches occupied 5.8 and 31.4 MiB.
+
+In an earlier full-graph comparison on CPython, median peak RAM for a warm packed lookup fell from **212 to 199 MiB**. On VS Code it fell from **889 to 821 MiB**. Median lookup time changed by less than 1 ms on each repository. CodeGraph used about 75–77 MiB and git grep used 10–28 MiB for narrower lookups. These are separate native CLI commands. When building a fresh index, mapout reached a median peak of 514 MiB on CPython and 1,463 MiB on VS Code.
 
 ## Results
 
-In **12 read-only navigation sessions** on CPython and VS Code, all three workflows answered every question correctly. Astra 6.3 medium used **105,285 total tokens with mapout**, 103,627 with CodeGraph and 89,894 with grep and rg. Average times were within 0.1 seconds of each other. For a known identifier and a short answer, try grep first. [Large repository measurements and limitations](bench/RESULTS.md#large-repository-navigation-and-memory)
+**Four navigation tasks, two runs each.** With Astra 6.3 medium, filtered navigation and shell search used 164,522 total tokens across eight correct answers. Grep used 174,470 and CodeGraph used 207,806, also with eight correct answers each. The filtered follow-up reused the controls from the initial comparison and included a batching hint. Excluding cached input, mapout used 5.6% more tokens than grep. [Measurements, prompts and limitations](bench/RESULTS.md#selective-definition-navigation)
+
+In an earlier set of **12 read-only navigation sessions** on CPython and VS Code, all three workflows answered every question correctly. Astra 6.3 medium used **105,285 total tokens with mapout**, 103,627 with CodeGraph and 89,894 with grep and rg. Average times were within 0.1 seconds of each other. For a known identifier and a short answer, try grep first. [Large repository measurements and limitations](bench/RESULTS.md#large-repository-navigation-and-memory)
 
 ### Multi-file edits
 

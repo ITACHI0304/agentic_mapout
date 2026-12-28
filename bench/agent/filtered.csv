@@ -1,0 +1,9 @@
+project,arm,round,seconds,tokens,cached_input,calls,correct
+cpython,after,1,10.58,19912,16933,1,1
+vscode,after,1,10.38,20568,16982,1,1
+cpython,after,2,10.43,19952,16933,1,1
+vscode,after,2,10.97,20603,16982,1,1
+cpython,after,3,9.97,19942,16936,1,1
+vscode,after,3,10.56,21852,16979,1,1
+cpython,after,4,10.11,20162,16936,1,1
+vscode,after,4,10.7,21531,16979,1,1

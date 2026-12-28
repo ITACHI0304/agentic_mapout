@@ -31,7 +31,7 @@ const BLOCK: &str = "<!-- mapout:start -->
 mapout checks current files.
 `map` layout, `impact` callers, `surface` routes and env.
 `find NAME`, `find Class.method`, `find path:line` show uses. Links without `?` are proven.
-Use find pack=true once. For overlap, reuse a task ID in MCP find session=ID or `mapout find --session ID NAME path:10-40`. Batch checks.
+CLI `mapout find --nav NAME...` for definitions, --lines REGEX for code. Edits: pack=true. Overlap: `mapout find --session ID NAME`.
 Grep for literals. Avoid repeats after `complete list`.
 <!-- mapout:end -->";
 
@@ -274,7 +274,7 @@ pub fn remove(root: &Path, dry_run: bool) -> Result<String> {
     let mut dirs = Vec::new();
 
     // The link itself would go, not what it leads to.
-    for path in [INDEX, ".mapout/seen.bin"] {
+    for path in [INDEX, ".mapout/seen.bin", ".mapout/nav.bin"] {
         let index = root.join(path);
         if is_real_dir(&root.join(".mapout"))
             && fs::symlink_metadata(&index).is_ok_and(|m| !m.is_dir())

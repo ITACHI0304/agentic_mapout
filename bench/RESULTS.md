@@ -2,6 +2,37 @@
 
 Measured on 27–28 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Selective definition navigation
+
+We repeated the two navigation tasks below and added two cross-file traces. CPython's url2pathname calls urlsplit after stripping leading controls. VS Code's exported joinPath delegates through a wrapper to URI.joinPath, where non-file URIs use POSIX joining even on Windows. The new questions required eight correct fields each, covering implementation paths, call sites, tests and behavior. Rounds 1–2 use the original tasks and rounds 3–4 use the new ones.
+
+Each workflow had eight fresh Astra 6.3 medium sessions on the same pinned sources. All arms could use the shell. We checked command logs for assigned tool use and scored the final arrays against source-verified answers. The [first 24 sessions](agent/navigation.csv) ran three workflows concurrently. After a truncated source block prompted an extra call, we added a regex filter and explicitly suggested batching grep with the definition lookup. The [eight follow-ups](agent/filtered.csv) ran separately and reused the earlier controls. Every follow-up used the filter. The different hint and scheduling mean this compares workflows and cannot isolate the effect of the flag alone.
+
+| Workflow | Total tokens | Uncached input + output | Calls | Mean seconds | Correct |
+|---|---:|---:|---:|---:|---:|
+| grep / rg | 174,470 | 27,324 | 9 | 10.55 | 8/8 |
+| CodeGraph 1.6.7 + shell | 207,806 | 35,242 | 11 | 12.12 | 8/8 |
+| mapout nav + shell | 215,845 | 27,960 | 13 | 12.07 | 8/8 |
+| mapout filtered nav + shell | 164,522 | 28,862 | 8 | 10.46 | 8/8 |
+
+Filtered navigation used 5.7% fewer total tokens than grep and 20.8% fewer than CodeGraph. With cached input excluded, it used 5.6% more than grep. These four questions were read-only. A single extra model call can outweigh the difference between tools. The same 182 full-reference answers on LevelDB, Hono and Django were byte-identical to 32dec70. That replay covers the existing full graph, not recall of the new definition lookup.
+
+### Warm CLI probes
+
+[Five alternating measurements per command](agent/nav-memory.csv) after one warm-up on each checkout. Each cell shows median peak MiB and elapsed milliseconds from the direct process. These commands answer different questions. Packed reads include supporting context, nav returns definition ranges, body adds numbered lines, CodeGraph gets the path, and git grep returns language-filtered text matches. Each probe required the expected path and symbol in the output.
+
+| Command | CPython MiB / ms | VS Code MiB / ms |
+|---|---:|---:|
+| Previous mapout --pack | 198.2 / 314.7 | 822.0 / 347.9 |
+| mapout --nav | 17.8 / 23.0 | 56.5 / 107.3 |
+| mapout --nav --body | 38.5 / 121.8 | 57.1 / 98.1 |
+| CodeGraph node | 76.8 / 79.8 | 74.8 / 78.1 |
+| git grep | 9.5 / 25.7 | 28.8 / 157.9 |
+
+The separate nav cache occupied 5.8 MiB and 31.4 MiB. One first build per project, during other work, took 2.79 s and 7.23 s and peaked at 287 and 346 MiB respectively. Existing graph commands retain their own memory costs.
+
+Use the checkout layout and flags in [Reproduction](#reproduction) below. Use 32dec70 for OLD. Prebuild the before checkout with OLD map and the after checkout with NEW find --nav followed by the project symbol. Initialize CodeGraph as in the earlier probe. Run agent/nav_memory.py with the same arguments as agent/large.py. For the live comparisons, add --navigation to the large_agent.py command, then use --filtered instead with a new external log directory. Both live commands consume ChatGPT allowance. The filtered follow-up used separate checkouts at the same revisions.
+
 ## Large repository navigation and memory
 
 We compared release builds before (45ed188) and after tightening allocation. Mapout now allocates decoded arrays from validated lengths, trims spare capacity in parsed facts and releases temporary buffers while assembling the index. All 182 JSON reference queries on Django, Hono and LevelDB returned byte-identical results. On CPython and VS Code the two builds also returned identical initial map and packed query output in the paired probe.

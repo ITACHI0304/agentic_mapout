@@ -519,7 +519,7 @@ impl FileFacts {
     pub fn type_text(&self, ty: TyId) -> String {
         self.type_name(ty).to_owned()
     }
-    fn type_name(&self, mut ty: TyId) -> &str {
+    pub(crate) fn type_name(&self, mut ty: TyId) -> &str {
         loop {
             match self.ty(ty) {
                 Ty::Builtin(sym) | Ty::Name(sym, _) | Ty::Attr(_, sym) => return self.str(*sym),

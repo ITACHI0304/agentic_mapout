@@ -18,7 +18,7 @@ const HASH_LEN: usize = 32;
 const MAX_FILE: u64 = 1_000_000;
 /// A file changed this close to when it was read may have changed again
 /// without its timestamp moving, so its content is compared instead.
-const SETTLE_NANOS: i64 = 2_000_000_000;
+pub(crate) const SETTLE_NANOS: i64 = 2_000_000_000;
 
 /// No writer takes this long, so an older temporary file has no owner.
 const STALE: Duration = Duration::from_secs(600);
@@ -378,7 +378,7 @@ pub fn refresh(
 }
 
 /// Reads one file, reusing what is known when its content is unchanged.
-fn read(entry: &Entry, known: Option<&Arc<FileFacts>>, root: &Path) -> FileFacts {
+pub(crate) fn read(entry: &Entry, known: Option<&Arc<FileFacts>>, root: &Path) -> FileFacts {
     let read_at = now();
     let mut stamp = entry.stamp;
     let blank = |skip: Skip, hash: [u8; 32]| {
