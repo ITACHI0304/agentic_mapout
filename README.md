@@ -56,7 +56,7 @@ Setup writes project-local MCP settings for Codex, Claude Code, Cursor and Antig
 
 For definition locations, MCP `find` accepts `{"name":"Store.get Store.save","nav":true}`. To include matching numbered lines in those definitions, use `{"name":"Store.get Store.save","lines":"return|throw"}`. The regex implies navigation mode. Either request can start without loading the reference graph.
 
-For a one-shot edit, MCP `find` accepts `{"name":"Store.get Store.save","pack":true}`. For overlapping reads, use a unique session ID per task. In this example the second read excludes any lines already returned from the same file version.
+For an edit spanning several symbols, start with one packed read. For example, `mapout find --pack Slice PinnableSlice` returns both implementations together. Check the omitted counts and read only the missing ranges. MCP `find` accepts `{"name":"Store.get Store.save","pack":true}`. For overlapping reads, use a unique session ID per task. In this example the second read excludes any lines already returned from the same file version.
 
 ```json
 {"name":"LRUCache.TotalCharge","session":"cache-review-47"}
@@ -103,7 +103,7 @@ Useful options:
 
 - `--limit N`: most tokens to print. Each answer says what it left out.
 - `find --session ID` accepts names and inclusive `path:LO-HI` ranges for indexed source. The default limit is 2,200 estimated tokens. Repeat a truncated request to continue or increase the limit for a very long line. Use one reader at a time per task. Concurrent writes may cause repeated output.
-- `find --pack` batches definitions, up to two test excerpts and sample import lines from up to four source files. It reserves space for definitions first and defaults to 2,200 estimated tokens. Excerpts may be incomplete, especially multiline imports. Use a narrower query when source is omitted.
+- `find --pack` batches definitions, up to two test excerpts and sample import lines from up to four source files. For simple names it folds matching C++ forward declarations and lists other languages by location. Request an explicit `path:line` to inspect an alternative. Possible tests are filename matches in Python and C++, separate from verified call sites. It reserves space for definitions first and defaults to 2,200 estimated tokens. Excerpts may be incomplete, especially multiline imports. Use a narrower query when source is omitted.
 - `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
 - `find --edit --match 'old=True' save` includes lines containing that literal text at resolved non-test calls to `save`.
 - `find --body`: print the source too, with line numbers.
@@ -165,7 +165,20 @@ Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find 
 
 ## Results
 
-**Four coding tasks.** All 12 Astra 6.3 medium edits passed focused checks across Rust, C++, Python and TypeScript. Mapout used **635,051 total tokens**, 24.3% more than grep and rg (511,056) and 1.6% more than CodeGraph (625,224). Excluding cached input, mapout used 60,719 tokens, grep used 63,052 and CodeGraph used 63,745. Mapout took the most model calls and had the longest mean completion time. We ran each combination once on the first disk-backed build, before the final ranking and cache changes. [Tasks, timings and limitations](bench/RESULTS.md#coding-outcomes)
+**Packed edits on four repositories.** The compact workflow used **439,421 total tokens**, 2.3% below grep and 18.0% below CodeGraph. Excluding cached input it used 49,965 tokens versus 57,728 for grep and 55,824 for CodeGraph. All 20 completed Astra 6.3 medium edits passed focused checks.
+
+| Task | Mapout compact | Grep and rg | CodeGraph |
+|---|---:|---:|---:|
+| RocksDB (C++) | 114,694 | 161,820 | 173,986 |
+| CPython (Python) | 98,264 | 113,769 | 158,778 |
+| ripgrep (Rust) | 100,089 | 65,976 | 93,801 |
+| VS Code (TypeScript) | 126,374 | 108,148 | 109,196 |
+
+On C++ and Python, Mapout went from 20 tool calls to 13 across the two tasks. Rust and TypeScript still used more tokens than both controls. Mean elapsed time across all four projects was 92.4 s for Mapout, 83.6 s for grep and 89.8 s for CodeGraph.
+
+The initial packed run used 540,396 tokens. Two follow-ups reused the same eight control sessions. Grouping edits used 434,263 tokens, while the compact approach above used the fewest tokens excluding cached input. Each combination ran once and concurrency differed. [All rounds, raw measurements and limitations](bench/RESULTS.md#packed-edits-and-grouped-checks)
+
+**Earlier full-graph coding tasks.** All 12 Astra 6.3 medium edits passed focused checks across Rust, C++, Python and TypeScript. Mapout used **635,051 total tokens**, 24.3% more than grep and rg (511,056) and 1.6% more than CodeGraph (625,224). Excluding cached input, mapout used 60,719 tokens, grep used 63,052 and CodeGraph used 63,745. Mapout took the most model calls and had the longest mean completion time. We ran each combination once on the first disk-backed build, before the final ranking and cache changes. [Tasks, timings and limitations](bench/RESULTS.md#coding-outcomes)
 
 **Earlier two-project coding benchmark.** We ran 12 Astra 6.3 medium sessions adding strict CSV handling to CPython and bounded synchronous and asynchronous searches to VS Code. All 12 edits passed the focused behavior checks. Mapout used 568,470 total tokens, grep and rg used 581,253 and CodeGraph used 719,915. Excluding cached input, grep used 63,365 tokens and mapout used 64,066. Grep also had the lowest mean completion time. These two tasks give a small sample. [Results by round and executable checks](bench/RESULTS.md#full-graph-and-mcp)
 

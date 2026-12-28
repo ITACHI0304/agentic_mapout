@@ -1,0 +1,5 @@
+project,arm,seconds,tokens,cached_input,calls
+ripgrep,mapout,71.83,79453,68927,5
+rocksdb,mapout,126.86,165286,144250,7
+cpython,mapout,72.85,106466,93803,6
+vscode,mapout,103.75,83058,66984,4

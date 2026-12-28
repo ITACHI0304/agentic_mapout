@@ -2,6 +2,63 @@
 
 Measured on 27–28 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Packed edits and grouped checks
+
+On 28–29 December 2026 we repeated the [four coding tasks](#coding-outcomes) on identical revisions with fresh Astra 6.3 medium sessions. In the first comparison the mapout arm started with one packed source lookup. The grep and CodeGraph hints were unchanged. Each arm could use shell tools. The three arms ran concurrently per task. The allowance ran out mid-Python, so we discarded all three incomplete edits, restarted Python on clean checkouts after the reset and then ran TypeScript. Interrupted attempts have no completed-turn usage records and are excluded from task totals. The Rust and C++ sessions preceded the final test-hint filtering, alternative-location count fix and explicit-location safeguard.
+
+All 12 completed edits passed the independent focused checks and whitespace checks. These are [recorded token totals](agent/batched.csv) including cached input. Calls count model-issued tool calls. One call can run multiple commands.
+
+| Task | Mapout | Grep and rg | CodeGraph | Mapout calls, previous → packed |
+|---|---:|---:|---:|---:|
+| ripgrep (Rust) | 79,648 | 65,976 | 93,801 | 6 → 5 |
+| RocksDB (C++) | 153,689 | 161,820 | 173,986 | 11 → 9 |
+| CPython (Python) | 132,055 | 113,769 | 158,778 | 9 → 8 |
+| VS Code (TypeScript) | 175,004 | 108,148 | 109,196 | 8 → 10 |
+
+| Workflow | Total tokens | Excluding cached input | Tool calls | Mean time |
+|---|---:|---:|---:|---:|
+| mapout | 540,396 | 54,037 | 32 | 93.9 s |
+| grep | 449,713 | 57,728 | 24 | 83.6 s |
+| codegraph | 535,761 | 55,824 | 30 | 89.8 s |
+
+### Where context accumulated
+
+The [command output audit](agent/batched-output.csv) compares the earlier full-graph sessions (round 1) with this packed comparison (round 2). On RocksDB the previous agent printed a full header and test file. The packed workflow returned both C++ bodies and test hints. Across all commands output fell from 61,232 to 12,365 bytes. Two calls still went to checking and cleaning up temporary files. On CPython, output fell from 20,615 to 16,208 bytes. The agent edited implementation, documentation and tests separately. On VS Code, output shrank by 1,052 bytes but two extra calls increased total tokens by 30,043.
+
+The audit sums UTF-8 bytes from completed command events, including diagnostics. Repeated bytes count identical nonblank lines seen in earlier commands, preserving whitespace and line endings. Different locations can contain identical text. This is a proxy for repetition. Use CLI token counts for total context and output. Timings exclude index setup.
+
+### Grouped follow-up
+
+We changed the mapout guidance to batch independent reads with the packed lookup, apply a single patch across files and combine checks with cleanup. We ran four fresh mapout sessions with up to three projects in parallel, reusing the same eight control results above. Concurrency differs, so elapsed times for this follow-up are descriptive only. Each workflow has one sample per task. The follow-up was selected after seeing the first results, so it needs independent replication.
+
+The [grouped sessions](agent/grouped.csv) used **434,263 total tokens** across four correct edits. This is 3.4% below grep and 18.9% below CodeGraph. Calls fell from 32 to 22. Python and TypeScript beat both controls. Rust and C++ still exceeded grep. Without cached input, mapout used 60,299 tokens, more than both controls. Mean time was 93.8 seconds.
+
+The C++ agent printed both files alongside the pack. That brought [command output](agent/grouped-output.csv) to 65,872 bytes even though calls fell from nine to seven. We tested a second variation asking agents to use the pack first, skip whole-file reads, and use automatically cleaned temporary directories. It uses the same eight controls.
+
+| Project | Grouped tokens | Grouped calls | Compact tokens | Compact calls |
+|---|---:|---:|---:|---:|
+| ripgrep | 79,453 | 5 | 100,089 | 7 |
+| rocksdb | 165,286 | 7 | 114,694 | 7 |
+| cpython | 106,466 | 6 | 98,264 | 6 |
+| vscode | 83,058 | 4 | 126,374 | 7 |
+
+The [compact sessions](agent/compact.csv) used 439,421 tokens, 49,965 excluding cached input, and 27 calls. Mean time was 92.4 seconds. See the [command output audit](agent/compact-output.csv). All four edits passed the same focused checks. The two follow-ups tested explicit CLI hints. The shorter setup text installed by mapout init recommends the same approach and was tested separately for size and command coverage.
+
+Against the same controls, the compact workflow saved 2.3% overall versus grep and 18.0% versus CodeGraph. C++ and Python used 212,958 tokens together, down from 399,784 in the earlier full-graph round. Those two tasks used 13 calls instead of 20. Rust and TypeScript still cost more tokens than either control. These results describe complete workflows, including agent choices and test runs. They do not isolate the effect of the binary or establish a general speedup.
+
+### Reproduce the packed runs
+
+Follow the [four-language setup](#reproduce-the-four-language-experiment) with fresh disposable copies and private output directories. Use the same exported MEMCHR. These live commands consume ChatGPT allowance. Repeat the follow-up on fresh copies with `--compact` in place of `--grouped` and a new private log directory.
+
+```sh
+python3.13 bench/agent/coding.py --extended --batch-edits --root "$JOBS" --out "$PACK_LOGS" --mapout "$NEW" --codegraph "$CG" --use-chatgpt-allowance
+python3.13 bench/agent/grade_extended.py --root "$JOBS"
+python3.13 bench/agent/coding.py --extended --grouped --root "$FOLLOWUP" --out "$GROUP_LOGS" --mapout "$NEW" --codegraph "$CG" --use-chatgpt-allowance
+python3.13 bench/agent/grade_extended.py --mapout-only --root "$FOLLOWUP"
+python3.13 bench/agent/output_bytes.py "$FULL_GRAPH_LOGS" "$PACK_LOGS"
+python3.13 bench/agent/output_bytes.py --mapout-only "$GROUP_LOGS"
+```
+
 ## Disk-backed graph and four-language coding benchmark
 
 We compared the release build at 731bd96 with on-demand loading. The index stores the project directory, definitions, strings, import metadata and small inline records up front. Type and reference data of at least 1 KiB per file goes into separate pages in the same atomic snapshot. The directory also includes per-file name frequencies so project ranking can skip reference pages.

@@ -28,11 +28,11 @@ const BLOCK_START: &str = "<!-- mapout:start -->";
 const BLOCK_END: &str = "<!-- mapout:end -->";
 /// At most 420 bytes, which is 120 tokens at 3.5 bytes each.
 const BLOCK: &str = "<!-- mapout:start -->
-mapout checks current files.
-`map` layout, `impact` callers, `surface` routes and env.
-`find NAME`, `find Class.method`, `find path:line` show uses. Links without `?` are proven.
-CLI `mapout find --nav NAME...` for definitions, --lines REGEX for code. Edits: pack=true. Overlap: `mapout find --session ID NAME`.
-Grep for literals. Avoid repeats after `complete list`.
+mapout checks current files. Links without `?` are proven.
+`map` layout, `impact` callers, `surface` routes.
+`find NAME`, `find Class.method`, `find path:line` uses.
+Edit via `mapout find --pack NAME...` first. Read gaps only. Prefer one patch. Batch checks in auto-cleaned temp dirs.
+`mapout find --session ID` dedups. Grep for literals. Stop at `complete list`.
 <!-- mapout:end -->";
 
 const PLUGIN: &str = "{\n  \"name\": \"mapout\"\n}\n";

@@ -730,3 +730,87 @@ fn navigation_filters_inside_definitions_without_repeating_lines() {
             .success()
     );
 }
+
+#[test]
+fn pack_indexes_nearby_tests_and_folds_only_redundant_declarations() {
+    let p = project(
+        "=== include/a.hpp
+class Widget {
+ public:
+    int value;
+};
+=== include/fwd.hpp
+class Widget;
+class Other;
+=== tests/a_test.cc
+TEST(WidgetTest, Example) {}
+=== lib.py
+class Reader:
+    pass
+=== tests/test_lib.py
+class TestReader:
+    pass
+",
+    );
+    let packed = run(p.root(), &["find", "--pack", "Widget", "Reader"]);
+    let answer = text(&packed.stdout);
+    for expected in [
+        "int value",
+        "forward declaration",
+        "TEST(WidgetTest",
+        "class TestReader",
+    ] {
+        assert!(answer.contains(expected), "{answer}");
+    }
+    assert!(!answer.contains("class Widget;"), "{answer}");
+    let only = run(p.root(), &["find", "--pack", "Other"]);
+    assert!(text(&only.stdout).contains("class Other;"));
+}
+
+#[test]
+fn pack_prefers_tests_mentioning_the_requested_symbol() {
+    let p = project(
+        "=== lib.py
+class Widget:
+    pass
+=== test_lib.py
+class Unrelated:
+    pass
+class Selected:
+    def test_use(self):
+        return Widget()
+",
+    );
+    let packed = run(p.root(), &["find", "--pack", "Widget"]);
+    let answer = text(&packed.stdout);
+    assert!(answer.contains("3 class Selected"), "{answer}");
+    assert!(!answer.contains("1 class Unrelated"), "{answer}");
+}
+
+#[test]
+fn pack_keeps_alternative_locations_and_respects_explicit_ranges() {
+    let p = project(
+        "=== alpha.py
+class Widget:
+    python_value = 17
+=== beta.hpp
+class Widget {
+    int cpp_value;
+};
+",
+    );
+    let packed = run(p.root(), &["find", "--pack", "Widget"]);
+    let answer = text(&packed.stdout);
+    assert!(answer.contains("other languages:"), "{answer}");
+    assert!(
+        answer.contains("alpha.py:1") && answer.contains("beta.hpp:1"),
+        "{answer}"
+    );
+    assert!(!answer.contains("other locations"), "{answer}");
+    let exact = run(p.root(), &["find", "--pack", "alpha.py:1", "beta.hpp:1"]);
+    let answer = text(&exact.stdout);
+    assert!(
+        answer.contains("python_value") && answer.contains("cpp_value"),
+        "{answer}"
+    );
+}

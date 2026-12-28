@@ -1,0 +1,13 @@
+project,arm,seconds,tokens,cached_input,calls
+ripgrep,mapout,72.21,79648,68904,5
+ripgrep,grep,61.78,65976,55616,4
+ripgrep,codegraph,78.61,93801,82944,6
+rocksdb,mapout,92.2,153689,140593,9
+rocksdb,grep,101.08,161820,144808,8
+rocksdb,codegraph,99.2,173986,158258,9
+cpython,mapout,88.93,132055,118399,8
+cpython,grep,83.31,113769,98166,6
+cpython,codegraph,94.08,158778,144007,9
+vscode,mapout,122.25,175004,158463,10
+vscode,grep,88.21,108148,93395,6
+vscode,codegraph,87.43,109196,94728,6

@@ -1,0 +1,5 @@
+round,project,arm,tokens,calls,commands,bytes,repeated_bytes
+1,ripgrep,mapout,100089,7,6,5882,239
+1,rocksdb,mapout,114694,7,6,9542,213
+1,cpython,mapout,98264,6,5,13126,706
+1,vscode,mapout,126374,7,6,13678,539

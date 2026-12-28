@@ -48,11 +48,41 @@ def main():
     p.add_argument(
         "--extended", action="store_true", help="Include Rust ripgrep and C++ RocksDB"
     )
+    p.add_argument(
+        "--batch-edits", action="store_true", help="Use the packed edit workflow"
+    )
+    p.add_argument(
+        "--grouped",
+        action="store_true",
+        help="Follow up on mapout only with grouped edits and checks",
+    )
+    p.add_argument(
+        "--compact",
+        action="store_true",
+        help="Mapout follow-up avoiding whole-file reads",
+    )
     a = p.parse_args()
+    if sum([a.batch_edits, a.full_graph, a.grouped, a.compact]) > 1:
+        p.error("choose one workflow")
     tasks = {**EXTRA, **TASKS} if a.extended else TASKS
     if a.full_graph:
         HINT["mapout"] = (
             "Use a preindexed full graph query at least once. Batch mapout find NAME... --limit 350 (references) or mapout impact NAME --limit 350 with independent shell reads. Avoid duplicate output."
+        )
+    if a.batch_edits:
+        HINT["mapout"] = (
+            "Use preindexed mapout find --pack NAME... once as your first source read, batching all target symbols together. "
+            "It includes implementations and test hints. Read only missing ranges."
+        )
+    if a.grouped:
+        HINT["mapout"] = (
+            "Use preindexed mapout at least once. Batch `mapout find --pack NAME...` with independent reads. "
+            "One patch across files. Combine checks and cleanup. Read gaps only."
+        )
+    if a.compact:
+        HINT["mapout"] = (
+            "Use preindexed mapout. Edit: `mapout find --pack NAME...` first. Read gaps only, no whole files. "
+            "One patch per task. Batch checks in auto-cleaned temp dirs."
         )
     if a.out.is_relative_to(a.root) or a.out.is_relative_to(
         Path(__file__).resolve().parents[2]
@@ -129,9 +159,14 @@ def main():
 
     w = csv.writer(sys.stdout, lineterminator="\n")
     w.writerow(["project", "arm", "seconds", "tokens", "cached_input", "calls"])
+    batches = (
+        [[(t, "mapout") for t in tasks]]
+        if a.grouped or a.compact
+        else [[(t, k) for k in HINT] for t in tasks]
+    )
     with ThreadPoolExecutor(3) as pool:
-        for t in tasks:
-            for row in pool.map(run, [(t, k) for k in HINT]):
+        for jobs in batches:
+            for row in pool.map(run, jobs):
                 w.writerow(row)
                 sys.stdout.flush()
 

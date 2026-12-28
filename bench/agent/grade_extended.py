@@ -80,11 +80,12 @@ def grade(root, project, out):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mapout-only", action="store_true")
     parser.add_argument("--root", type=Path, required=True)
     a = parser.parse_args()
     failed = []
     for task, pin in PINS.items():
-        for arm in HINT:
+        for arm in (["mapout"] if a.mapout_only else HINT):
             root = a.root / f"{task}-{arm}"
             if (
                 sp.check_output(

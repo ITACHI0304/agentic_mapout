@@ -1,7 +1,7 @@
 //! Source-first answers for edits spanning several definitions.
 
 use crate::Engine;
-use crate::facts::RefKind;
+use crate::facts::{Lang, RefKind};
 use crate::find::{lines_of, split_names};
 use crate::graph::{Confidence, DefId, Edge};
 use crate::impact::is_test;
@@ -39,6 +39,9 @@ pub(crate) fn find_edit(
     let mut matches = Vec::new();
     let mut problems = Vec::new();
     let names = split_names(engine, names);
+    // Explicit locations and qualified names can deliberately target distinct
+    // definitions that share a short name.
+    let compact = pack && names.iter().all(|n| !n.contains([':', '.']));
     let skipped = names.len().saturating_sub(BLOCKS);
     for name in names.into_iter().take(BLOCKS) {
         let symbols = match look_up(engine, &name) {
@@ -111,6 +114,11 @@ pub(crate) fn find_edit(
         }
     }
     merged.sort_by_key(|s| s.priority);
+    let alternatives = if compact {
+        compact_spans(engine, &mut merged, &mut seen, &mut page)
+    } else {
+        Vec::new()
+    };
     let mut left = merged.len();
     let mut partial = false;
     for span in merged.iter().take(BLOCKS) {
@@ -157,10 +165,19 @@ pub(crate) fn find_edit(
     if left > 0 {
         page.note(format!("{} omitted", count(left, "source block")));
     }
+    if pack && !partial && left == 0 {
+        test_anchors(engine, &merged, &mut page);
+    }
     if left == 0 && !partial && seen.len() <= CONTEXT && page.room() >= 64 {
         examples(engine, &merged, &seen, needle, &mut page, pack);
     } else if needle.is_some() {
         page.note("call search skipped".into());
+    }
+    if !alternatives.is_empty() {
+        let omitted = page.list("other languages:", &alternatives, ", ", 480);
+        if omitted > 0 {
+            page.note(format!("+{omitted} other locations"));
+        }
     }
     if !problems.is_empty() {
         page.note(format!("{} unresolved: {}", problems.len(), problems[0]));
@@ -364,4 +381,148 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
             page.list(&label, &imports, "\n", 640);
         }
     }
+}
+
+/// File-name matches are navigation hints, not verified call edges.
+fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
+    use std::path::Path;
+    let g = engine.graph();
+    let mut names = FxHashSet::default();
+    for span in spans.iter().take(BLOCKS) {
+        let file = g.file(span.id.file);
+        let Some(stem) = Path::new(&file.path).file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        match file.lang {
+            Lang::Cpp => {
+                for ext in ["cc", "cpp", "cxx"] {
+                    names.insert(format!("{stem}_test.{ext}"));
+                }
+            }
+            Lang::Python => {
+                names.insert(format!("test_{stem}.py"));
+            }
+            _ => {}
+        }
+    }
+    if names.is_empty() || page.room() < 64 {
+        return;
+    }
+    for (i, f) in engine
+        .files()
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| {
+            f.skipped.is_none()
+                && names.contains(f.path.rsplit('/').next().unwrap_or_default())
+                && !spans.iter().any(|s| s.id.file as usize == *i)
+        })
+        .take(2)
+    {
+        let Some(text) = engine.current(i as u32) else {
+            continue;
+        };
+        let text = crate::secrets::redact(&text);
+        // Prefer the enclosing test group that actually mentions a requested
+        // symbol. These are lexical hints only, even for an exact spelling.
+        let targets: FxHashSet<_> = spans.iter().take(BLOCKS).map(|s| g.name(s.id)).collect();
+        let mut fallback = Vec::new();
+        let mut anchors = Vec::new();
+        let mut current = None;
+        for (n, line) in text.lines().enumerate() {
+            if line.starts_with("class ")
+                || line.starts_with("TEST(")
+                || line.starts_with("TEST_F(")
+            {
+                let prefix = line.split(['{', ':']).next().unwrap_or_default().trim();
+                current = (prefix.len() <= 120).then(|| format!("{} {prefix}", n + 1));
+                if fallback.len() < 3
+                    && let Some(hint) = &current
+                {
+                    fallback.push(hint.clone());
+                }
+            }
+            if current.is_some()
+                && line
+                    .split(|c: char| c != '_' && !c.is_alphanumeric())
+                    .any(|w| targets.contains(w))
+                && let Some(hint) = current.take()
+            {
+                anchors.push(hint);
+                if anchors.len() == 8 {
+                    break;
+                }
+            }
+        }
+        if anchors.is_empty() {
+            anchors = fallback;
+        }
+        if !anchors.is_empty() {
+            page.list(
+                &format!("possible tests {}:", shown(&f.path)),
+                &anchors,
+                "\n",
+                440,
+            );
+        }
+    }
+}
+
+fn compact_spans(
+    engine: &Engine,
+    merged: &mut Vec<Span>,
+    seen: &mut FxHashSet<DefId>,
+    page: &mut Page,
+) -> Vec<String> {
+    let g = engine.graph();
+    {
+        // Only fold a standalone forward declaration when a matching body
+        // is in the same answer. Preserve distinct namespaces and overloads.
+        let bodies: FxHashSet<_> = merged
+            .iter()
+            .filter(|s| s.first < s.last && g.file(s.id.file).lang == Lang::Cpp)
+            .map(|s| title(g.file(s.id.file), s.id.def))
+            .collect();
+        let mut folded = 0;
+        let mut checked = 0;
+        merged.retain(|s| {
+            let f = g.file(s.id.file);
+            if checked >= BLOCKS
+                || s.first != s.last
+                || f.lang != Lang::Cpp
+                || !bodies.contains(&title(f, s.id.def))
+            {
+                return true;
+            }
+            checked += 1;
+            let Some(text) = engine.current(s.id.file) else {
+                return true;
+            };
+            let line = lines_of(&text, s.first, s.last);
+            let name = g.name(s.id);
+            if line.trim() == format!("class {name};") || line.trim() == format!("struct {name};") {
+                folded += 1;
+                seen.remove(&s.id);
+                return false;
+            }
+            true
+        });
+        if folded > 0 {
+            page.note(format!("{} folded", count(folded, "forward declaration")));
+        }
+    }
+    let mut alternatives = Vec::new();
+    {
+        let mut primary = std::collections::HashMap::new();
+        merged.retain(|s| {
+            let lang = g.file(s.id.file).lang.family();
+            if *primary.entry(g.name(s.id)).or_insert(lang) != lang {
+                alternatives.push(format!("{}:{}", shown(&g.file(s.id.file).path), s.first));
+                seen.remove(&s.id);
+                return false;
+            }
+            true
+        });
+    }
+    alternatives
 }

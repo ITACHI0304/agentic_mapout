@@ -172,5 +172,30 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("--use-chatgpt-allowance", err.getvalue())
 
 
+class CommandOutputTests(unittest.TestCase):
+    def test_repeated_lines_only_across_commands(self):
+        from output_bytes import measure
+
+        events = [
+            {
+                "type": "item.completed",
+                "item": {"type": "command_execution", "aggregated_output": text},
+            }
+            for text in ["a\na\n\n", "a\n\nb\n"]
+        ]
+        events.append(
+            {
+                "type": "turn.completed",
+                "usage": {
+                    "input_tokens": 30,
+                    "output_tokens": 2,
+                    "cached_input_tokens": 10,
+                },
+            }
+        )
+        raw = "\n".join(map(json.dumps, events)).encode()
+        self.assertEqual(measure(raw), (32, 2, 2, 10, 2))
+
+
 if __name__ == "__main__":
     unittest.main()
