@@ -801,7 +801,7 @@ class Widget {
     );
     let packed = run(p.root(), &["find", "--pack", "Widget"]);
     let answer = text(&packed.stdout);
-    assert!(answer.contains("other languages:"), "{answer}");
+    assert!(answer.contains("other definitions:"), "{answer}");
     assert!(
         answer.contains("alpha.py:1") && answer.contains("beta.hpp:1"),
         "{answer}"
@@ -813,4 +813,101 @@ class Widget {
         answer.contains("python_value") && answer.contains("cpp_value"),
         "{answer}"
     );
+}
+
+#[test]
+fn rust_pack_includes_adjacent_impls_once_and_stops_at_unrelated_items() {
+    let p = project(
+        "=== src/lib.rs
+#![deny(missing_docs)]
+pub struct Bits(Inner);
+struct Inner(u32);
+impl Inner {
+    fn word(&self) -> u32 { self.0 }
+}
+impl Bits {
+    pub fn get(&self) -> u32 { self.0.word() }
+}
+struct Unrelated;
+impl Unrelated {}
+",
+    );
+    let out = run(p.root(), &["find", "--pack", "Bits", "Bits.get"]);
+    let s = text(&out.stdout);
+    assert!(out.status.success(), "{s}");
+    for item in [
+        "#![deny(missing_docs)]",
+        "struct Inner",
+        "impl Inner",
+        "impl Bits",
+        "fn get",
+    ] {
+        assert_eq!(s.matches(item).count(), 1, "{s}");
+    }
+    assert!(!s.contains("Unrelated"), "{s}");
+}
+
+#[test]
+fn ts_pack_prefers_root_overloads_and_keeps_explicit_alternatives() {
+    let p = project(
+        "=== src/math.ts
+export function add(x: number): number;
+export function add(x: number) { return x + 1; }
+=== extensions/pkg/math.ts
+export function add(x: number) { return x + 2; }
+=== src/math.test.ts
+import { add } from './math';
+suite('addition', () => {});
+",
+    );
+    let out = run(p.root(), &["find", "--pack", "add"]);
+    let s = text(&out.stdout);
+    assert!(s.contains("x + 1") && s.contains("): number;"), "{s}");
+    assert!(s.contains("possible tests src/math.test.ts:"), "{s}");
+    assert!(
+        s.contains("extensions/pkg/math.ts:1") && !s.contains("x + 2"),
+        "{s}"
+    );
+    let explicit = run(p.root(), &["find", "--pack", "extensions/pkg/math.ts:1"]);
+    assert!(text(&explicit.stdout).contains("x + 2"));
+}
+
+#[test]
+fn rust_pack_scopes_test_hints_to_the_nearest_crate() {
+    let p = project(
+        "=== Cargo.toml
+[dependencies]
+unrelated = '1'
+=== pkg/Cargo.toml
+[package]
+name = 'sample'
+[dev-dependencies]
+helper = { git = 'https://private.example/secret-repo' }
+[[test]]
+path = 'tests/check.rs'
+[[test]]
+path = '../outside.rs'
+=== pkg/src/lib.rs
+pub struct Reader;
+=== pkg/src/other.rs
+#[cfg(test)]
+mod tests {}
+=== pkg/tests/check.rs
+fn check() {}
+=== outside.rs
+fn outside() {}
+",
+    );
+    let out = run(p.root(), &["find", "--pack", "Reader"]);
+    let s = text(&out.stdout);
+    for expected in [
+        "dev-dependencies: helper",
+        "pkg/tests/check.rs",
+        "mod tests pkg/src/other.rs:2",
+    ] {
+        assert!(s.contains(expected), "{s}");
+    }
+    for hidden in ["unrelated", "outside.rs", "private.example", "secret-repo"] {
+        assert!(!s.contains(hidden), "{s}");
+    }
 }

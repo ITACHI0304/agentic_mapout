@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from coding import HINT, PINS
 HERE = Path(__file__).resolve().parent
 
 
-def grade(root, project, out):
+def grade(root, project, out, *, rust_ts=False):
     def run(*cmd):
         sp.run(cmd, cwd=root, check=True, timeout=120)
 
@@ -46,6 +47,19 @@ def grade(root, project, out):
             out / "check",
         )
         run(out / "check")
+        if rust_ts:
+            run(
+                "rustc",
+                "--edition",
+                "2024",
+                "--test",
+                "--extern",
+                f"memchr={dep}",
+                "crates/matcher/src/lib.rs",
+                "-o",
+                out / "unit",
+            )
+            run(out / "unit", "--quiet")
     elif project == "rocksdb":
         run(
             "clang++",
@@ -64,6 +78,7 @@ def grade(root, project, out):
             "tsc",
             "--ignoreConfig",
             "--noCheck",
+            *(["--declaration"] if rust_ts else []),
             "--target",
             "es2022",
             "--module",
@@ -73,6 +88,21 @@ def grade(root, project, out):
             "src/vs/base/common/arrays.ts",
         )
         run("node", HERE / "array_ranges.cjs", out / "base/common")
+        if rust_ts:
+            check = out / "array_types.ts"
+            shutil.copyfile(HERE / "array_types.ts", check)
+            run(
+                "tsc",
+                "--ignoreConfig",
+                "--noEmit",
+                "--skipLibCheck",
+                "--strict",
+                "--target",
+                "es2022",
+                "--module",
+                "commonjs",
+                check,
+            )
     else:
         raise ValueError(project)
     run("git", "diff", "--check")
@@ -82,10 +112,18 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mapout-only", action="store_true")
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--rust-ts", action="store_true")
+    parser.add_argument("--rust-followup", action="store_true")
     a = parser.parse_args()
+    if a.rust_followup:
+        a.mapout_only = a.rust_ts = True
     failed = []
     for task, pin in PINS.items():
-        for arm in (["mapout"] if a.mapout_only else HINT):
+        if a.rust_followup and task != "ripgrep":
+            continue
+        if a.rust_ts and task not in {"ripgrep", "vscode"}:
+            continue
+        for arm in ["mapout"] if a.mapout_only else HINT:
             root = a.root / f"{task}-{arm}"
             if (
                 sp.check_output(
@@ -96,7 +134,7 @@ def main():
                 raise ValueError(root.name)
             with tempfile.TemporaryDirectory() as tmp:
                 try:
-                    grade(root, task, Path(tmp))
+                    grade(root, task, Path(tmp), rust_ts=a.rust_ts)
                 except (sp.CalledProcessError, sp.TimeoutExpired):
                     failed.append(root.name)
                 print(root.name, "FAIL" if root.name in failed else "PASS", flush=True)

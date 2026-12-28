@@ -82,7 +82,7 @@ thread_local! {
 }
 
 /// Parses text, or only the part of it inside `range`.
-fn parse(lang: Lang, text: &str, range: Option<Range>) -> Option<Tree> {
+pub(crate) fn parse(lang: Lang, text: &str, range: Option<Range>) -> Option<Tree> {
     PARSERS.with_borrow_mut(|parsers| {
         let parser = parsers.entry(lang).or_insert_with(|| {
             let mut parser = Parser::new();

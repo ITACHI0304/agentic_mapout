@@ -1,6 +1,81 @@
 # Results
 
-Measured on 27–28 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
+Measured on 27–29 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
+
+## Repeated Rust and TypeScript coding trials
+
+We ran three rounds on 29 December 2026 with Astra 6.3 medium. Each round started six new sessions on clean copies of the pinned [ripgrep and VS Code tasks](#coding-outcomes). No control results were reused. Rust ran first, then TypeScript. Within each task the three arms ran concurrently. Each arm got the same task, a preference for a single patch and grouped checks, and an instruction to use its assigned tool. Mapout used a batched source pack. The other graph arm used CodeGraph 1.6.7. Shell search was allowed in both. The grep arm had git grep, grep and rg. See the [runner and exact prompts](agent/coding.py).
+
+[All 18 sessions](agent/rust-ts.csv) include input and output tokens as reported by the CLI. Cached input is included in total tokens. The separate column subtracting it measures a different quantity. Tool calls count model-issued calls, even when a single call launches several commands. Time runs from CLI launch to exit, excluding index preparation and independent grading. It includes model latency, editing and testing. The comparison measures the complete workflow. The common batching guidance differs from the earlier compact round.
+
+| Task | Tool | Total tokens | Without cached input | Tool calls | Mean time | Passed |
+|---|---|---:|---:|---:|---:|---:|
+| Rust | mapout | 260,824 | 30,398 | 17 | 72.9 s | 3/3 |
+| Rust | grep | 241,178 | 31,450 | 15 | 69.7 s | 3/3 |
+| Rust | codegraph | 241,404 | 31,556 | 15 | 84.2 s | 3/3 |
+| TypeScript | mapout | 289,656 | 39,293 | 17 | 96.7 s | 3/3 |
+| TypeScript | grep | 371,123 | 47,811 | 20 | 107.7 s | 3/3 |
+| TypeScript | codegraph | 347,807 | 45,985 | 19 | 99.1 s | 3/3 |
+| Both | mapout | 550,480 | 69,691 | 34 | 84.8 s | 6/6 |
+| Both | grep | 612,301 | 79,261 | 35 | 88.7 s | 6/6 |
+| Both | codegraph | 589,211 | 77,541 | 34 | 91.6 s | 6/6 |
+
+Total tokens by round, with each row summing the Rust and TypeScript sessions.
+
+| Round | Mapout | Grep | CodeGraph |
+|---|---:|---:|---:|
+| 1 | 162,828 | 194,091 | 205,269 |
+| 2 | 190,880 | 227,686 | 190,809 |
+| 3 | 196,772 | 190,524 | 193,133 |
+
+Mapout used the fewest total tokens in four of six task comparisons. On TypeScript, it saved 22.0% against grep and 16.7% against CodeGraph in aggregate. On Rust it used 8.1% and 8.0% more, respectively. The two extra tool calls on Rust coincided with additional source and test-layout searches. Excluding cached input, mapout used fewer tokens than both controls on each of the six tasks.
+
+In aggregate mapout used 10.1% fewer tokens and 4.4% less time than grep, and 6.6% fewer tokens and 7.4% less time than CodeGraph. The second round was within 71 total tokens of CodeGraph. In the third round both controls used fewer total tokens. These are three repetitions of two tasks, and the results depend on agent decisions and system load. They do not demonstrate universal savings.
+
+### Rust follow-up
+
+After observing a separate test-layout search, we added one line of Cargo and test hints to the Rust pack. Three new mapout sessions ran concurrently with the same prompt and fresh ripgrep copies. This follow-up reused the earlier control results. Its timing is less directly comparable because the sessions ran separately from controls. It is reported separately from the original three rounds.
+
+All [three follow-up edits](agent/rust-followup.csv) passed. Mapout used 79,453, 77,858 and 78,686 tokens, totaling **235,997** across 15 calls. That is 9.5% below its initial Rust total, 2.1% below grep and 2.2% below CodeGraph. Usage excluding cached input rose from 30,398 to 30,976. Mean completion time was 72.5 seconds, versus 72.9 seconds in the original mapout trials. The small difference and reused controls leave the Rust speed and token advantage uncertain.
+
+The [independent grader](agent/grade_extended.py) checks clean diffs for whitespace errors. For Rust it builds the crate directly with rustc and memchr 2.8.4, runs the matcher unit tests and checks [iteration, snapshots, debug output and algebra](agent/byte_set.rs). For TypeScript the grader runs [nine behavior checks](agent/array_ranges.cjs) and compiles a [strict consumer](agent/array_types.ts) against emitted declarations to check narrowing and backwards compatibility. Declaration emission uses noCheck, and the consumer skips dependency declaration checking. These focused checks do not cover entire upstream workspaces or prove the absence of regressions.
+
+### Native pack timing
+
+The [warm pack probe](agent/pack_probe.py) alternates the previous build (8b51e9c) and this revision on identical clean fixtures. It discards one warm-up per build and checks ten repeated answers per build for stability. The final build processes Rust syntax trees one file at a time. Its VS Code answer matched the live comparison build byte for byte. On ripgrep the only change was the additional Cargo hint. The previous Rust pack returned only the declaration, so a single lookup does more work now. Raw [wall times, peak RSS and output sizes](agent/rust-ts-pack.csv) measure the CLI alone.
+
+Median values from ten alternating repetitions per build. Separate checkouts keep each index warm because switching builds invalidates the cache.
+
+| Task | Packed read time | Peak RSS | Output bytes |
+|---|---:|---:|---:|
+| ripgrep | 130.9 → 132.7 ms | 35.9 → 37.4 MiB | 221 → 2,254 |
+| VS Code | 334.3 → 273.4 ms | 437.0 → 435.3 MiB | 7,557 → 3,622 |
+
+The Rust answer now includes the backing type, debug code and implementation. VS Code shows the requested core definitions and test hints before listing extension copies by location.
+
+### Repeat the experiment
+
+Use the [pinned checkout and compiler setup](#reproduce-the-four-language-experiment) and set MEMCHR as there. Prepare three numbered directories under a private external ROOT. Each needs fresh ripgrep and vscode checkouts with the suffixes -mapout, -grep and -codegraph. Prebuild both graph indexes, and point NEW and CG at the Mapout and CodeGraph executables. For native measurements, put four clean checkouts under PROBE named ripgrep-before, ripgrep-after, vscode-before and vscode-after. OLD is the previous Mapout build. NEW runs the current code including Cargo hints, so Rust reruns will include the follow-up change. The live loop uses the signed-in ChatGPT allowance and modifies only disposable task copies. Keep raw event logs private.
+
+```sh
+for n in 1 2 3; do
+  python3.13 bench/agent/coding.py --rust-ts --root "$ROOT/$n" --out "$ROOT/log$n" --mapout "$NEW" --codegraph "$CG" --use-chatgpt-allowance > "$ROOT/$n.csv" || exit 1
+  python3.13 bench/agent/grade_extended.py --rust-ts --root "$ROOT/$n" > "$ROOT/grade$n" 2>&1
+done
+python3.13 bench/agent/rust_ts_report.py "$ROOT"
+python3.13 bench/agent/pack_probe.py --root "$PROBE" --before "$OLD" --after "$NEW"
+```
+
+For the follow-up prepare clean ripgrep-mapout copies under f1, f2 and f3. The following loop consumes three additional sessions.
+
+```sh
+for n in 1 2 3; do
+  (python3.13 bench/agent/coding.py --rust-followup --root "$ROOT/f$n" --out "$ROOT/flog$n" --mapout "$NEW" --codegraph "$CG" --use-chatgpt-allowance > "$ROOT/f$n.csv" &&
+   python3.13 bench/agent/grade_extended.py --rust-followup --root "$ROOT/f$n" > "$ROOT/fgrade$n" 2>&1) &
+done
+wait
+python3.13 bench/agent/rust_ts_report.py --rust-followup "$ROOT"
+```
 
 ## Packed edits and grouped checks
 

@@ -61,10 +61,30 @@ def main():
         action="store_true",
         help="Mapout follow-up avoiding whole-file reads",
     )
+    p.add_argument(
+        "--rust-ts",
+        action="store_true",
+        help="Fresh three-way Rust and TypeScript comparison",
+    )
+    p.add_argument(
+        "--rust-followup",
+        action="store_true",
+        help="Run only the Mapout Rust arm with the same prompt",
+    )
     a = p.parse_args()
-    if sum([a.batch_edits, a.full_graph, a.grouped, a.compact]) > 1:
+    if a.rust_followup:
+        a.rust_ts = True
+    if sum([a.batch_edits, a.full_graph, a.grouped, a.compact, a.rust_ts]) > 1:
         p.error("choose one workflow")
     tasks = {**EXTRA, **TASKS} if a.extended else TASKS
+    if a.rust_ts:
+        tasks = {"ripgrep": EXTRA["ripgrep"], "vscode": TASKS["vscode"]}
+        if a.rust_followup:
+            tasks.pop("vscode")
+        HINT["mapout"] = (
+            "Use preindexed mapout find --pack NAME... in one read for all target symbols. "
+            "Includes adjacent Rust impls, TS overloads and test hints. Read gaps only."
+        )
     if a.full_graph:
         HINT["mapout"] = (
             "Use a preindexed full graph query at least once. Batch mapout find NAME... --limit 350 (references) or mapout impact NAME --limit 350 with independent shell reads. Avoid duplicate output."
@@ -131,7 +151,14 @@ def main():
             bench.MODEL,
             "--effort",
             "medium",
-            tasks[t] + COMMON + HINT[arm],
+            tasks[t]
+            + COMMON
+            + (
+                "Prefer one patch and batch checks in auto-cleaned temp dirs. "
+                if a.rust_ts
+                else ""
+            )
+            + HINT[arm],
         ]
         log = a.out / (root.name + ".jsonl")
         start = time.monotonic()
@@ -161,7 +188,7 @@ def main():
     w.writerow(["project", "arm", "seconds", "tokens", "cached_input", "calls"])
     batches = (
         [[(t, "mapout") for t in tasks]]
-        if a.grouped or a.compact
+        if a.grouped or a.compact or a.rust_followup
         else [[(t, k) for k in HINT] for t in tasks]
     )
     with ThreadPoolExecutor(3) as pool:

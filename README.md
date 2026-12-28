@@ -103,7 +103,10 @@ Useful options:
 
 - `--limit N`: most tokens to print. Each answer says what it left out.
 - `find --session ID` accepts names and inclusive `path:LO-HI` ranges for indexed source. The default limit is 2,200 estimated tokens. Repeat a truncated request to continue or increase the limit for a very long line. Use one reader at a time per task. Concurrent writes may cause repeated output.
-- `find --pack` batches definitions, up to two test excerpts and sample import lines from up to four source files. For simple names it folds matching C++ forward declarations and lists other languages by location. Request an explicit `path:line` to inspect an alternative. Possible tests are filename matches in Python and C++, separate from verified call sites. It reserves space for definitions first and defaults to 2,200 estimated tokens. Excerpts may be incomplete, especially multiline imports. Use a narrower query when source is omitted.
+- `find --pack` batches definitions, up to two test excerpts and sample imports from up to four source files. The default budget is 2,200 estimated tokens. Narrow the query if a block is omitted. Possible tests are filename matches, separate from verified call sites.
+  - Rust includes nearby implementation blocks within 140 lines of the declaration. A tuple wrapper can include its backing type. Cargo hints sample dependency names and test locations.
+  - For bare JavaScript and TypeScript names, functions under `src/` take priority over methods and copies outside `src/`. Use `path:line` to request an alternative.
+  - Matching C++ forward declarations are folded when a body is available.
 - `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
 - `find --edit --match 'old=True' save` includes lines containing that literal text at resolved non-test calls to `save`.
 - `find --body`: print the source too, with line numbers.
@@ -164,6 +167,18 @@ Median warm reference lookups on Apple silicon, compared with 731bd96. Mixed MCP
 Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code. [Native probes and 30-request memory samples](bench/RESULTS.md#native-process-measurements)
 
 ## Results
+
+**Three fresh rounds on Rust and TypeScript.** All 18 Astra 6.3 medium edits passed focused checks. Each cell shows total tokens across three sessions and mean time per session. Index setup is excluded.
+
+| Task | Mapout | Grep and rg | CodeGraph |
+|---|---:|---:|---:|
+| ripgrep · Rust | 260,824 / 72.9 s | 241,178 / 69.7 s | 241,404 / 84.2 s |
+| VS Code · TypeScript | 289,656 / 96.7 s | 371,123 / 107.7 s | 347,807 / 99.1 s |
+| Both | 550,480 / 84.8 s | 612,301 / 88.7 s | 589,211 / 91.6 s |
+
+Mapout saved **10.1% in total tokens versus grep and 6.6% versus CodeGraph** across both tasks. Excluding cached input, it used 69,691 tokens versus 79,261 and 77,541 respectively. TypeScript used fewer total tokens than both controls in all three rounds. Rust did so once. Mapout finished faster on average overall, though grep was faster in every Rust round.
+
+A separate Rust follow-up added Cargo dependency names and test locations to the pack. All three edits passed. Total usage fell to 235,997 tokens, 2.1% below the earlier grep total and 2.2% below CodeGraph. Mean time was 72.5 seconds, still slower than grep. These follow-up comparisons reuse controls. [Per-round results, checks and raw measurements](bench/RESULTS.md#repeated-rust-and-typescript-coding-trials)
 
 **Packed edits on four repositories.** The compact workflow used **439,421 total tokens**, 2.3% below grep and 18.0% below CodeGraph. Excluding cached input it used 49,965 tokens versus 57,728 for grep and 55,824 for CodeGraph. All 20 completed Astra 6.3 medium edits passed focused checks.
 

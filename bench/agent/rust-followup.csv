@@ -1,0 +1,4 @@
+round,project,arm,seconds,tokens,cached_input,calls,commands,output_bytes,repeated_bytes,tool_detected,grade
+1,ripgrep,mapout,74.83,79453,68968,5,4,7265,205,1,PASS
+2,ripgrep,mapout,69.12,77858,67897,5,4,6356,898,1,PASS
+3,ripgrep,mapout,73.51,78686,68156,5,4,7397,1368,1,PASS

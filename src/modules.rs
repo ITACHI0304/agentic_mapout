@@ -22,7 +22,7 @@ fn join(dir: &str, rel: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn within(dir: &str, name: &str) -> String {
+pub(crate) fn within(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_string()
     } else {
@@ -31,7 +31,7 @@ fn within(dir: &str, name: &str) -> String {
 }
 
 /// `dir` and every directory above it, ending with the root.
-fn ancestors(dir: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn ancestors(dir: &str) -> impl Iterator<Item = &str> {
     let mut next = Some(dir);
     std::iter::from_fn(move || {
         let dir = next?;

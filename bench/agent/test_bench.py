@@ -2,6 +2,7 @@
 
 import io
 import json
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -195,6 +196,49 @@ class CommandOutputTests(unittest.TestCase):
         )
         raw = "\n".join(map(json.dumps, events)).encode()
         self.assertEqual(measure(raw), (32, 2, 2, 10, 2))
+
+
+class RepetitionAuditTests(unittest.TestCase):
+    def test_rejects_partial_rounds_and_usage_mismatch(self):
+        from rust_ts_report import audit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "grade1").write_text("")
+            (root / "1.csv").write_text("")
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                list(audit(root, 1))
+            (root / "fgrade1").write_text("ripgrep-mapout PASS")
+            (root / "f1.csv").write_text(
+                "project,arm,seconds,tokens,cached_input,calls\nripgrep,mapout,1,32,10,1\n"
+            )
+            events = [
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "command_execution",
+                        "command": "mapout find --pack Thing",
+                        "exit_code": 0,
+                        "aggregated_output": "ok",
+                    },
+                },
+                {
+                    "type": "turn.completed",
+                    "usage": {
+                        "input_tokens": 30,
+                        "output_tokens": 2,
+                        "cached_input_tokens": 10,
+                    },
+                },
+            ]
+            (root / "flog1").mkdir()
+            log = root / "flog1" / "ripgrep-mapout.jsonl"
+            log.write_text("\n".join(map(json.dumps, events)))
+            self.assertEqual(next(audit(root, 1, True))[-2:], [1, "PASS"])
+            events[-1]["usage"]["output_tokens"] = 5
+            log.write_text("\n".join(map(json.dumps, events)))
+            with self.assertRaisesRegex(ValueError, "usage mismatch"):
+                list(audit(root, 1, True))
 
 
 if __name__ == "__main__":

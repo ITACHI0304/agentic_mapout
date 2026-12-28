@@ -94,6 +94,9 @@ pub(crate) fn find_edit(
             }
         })
         .collect();
+    if pack {
+        rust_bodies(engine, &mut spans);
+    }
     spans.sort_by_key(|s| (s.id.file, s.first, Reverse(s.last)));
     // A class and a requested method, or multiple names on one line, share text.
     let mut merged: Vec<Span> = Vec::new();
@@ -114,6 +117,7 @@ pub(crate) fn find_edit(
         }
     }
     merged.sort_by_key(|s| s.priority);
+    let broad = seen.len() > CONTEXT;
     let alternatives = if compact {
         compact_spans(engine, &mut merged, &mut seen, &mut page)
     } else {
@@ -167,14 +171,17 @@ pub(crate) fn find_edit(
     }
     if pack && !partial && left == 0 {
         test_anchors(engine, &merged, &mut page);
+        cargo_hints(engine, &merged, &mut page);
     }
-    if left == 0 && !partial && seen.len() <= CONTEXT && page.room() >= 64 {
+    if left == 0 && !partial && broad && pack {
+        supporting_lines(engine, &merged, &[], &mut page);
+    } else if left == 0 && !partial && seen.len() <= CONTEXT && page.room() >= 64 {
         examples(engine, &merged, &seen, needle, &mut page, pack);
     } else if needle.is_some() {
         page.note("call search skipped".into());
     }
     if !alternatives.is_empty() {
-        let omitted = page.list("other languages:", &alternatives, ", ", 480);
+        let omitted = page.list("other definitions:", &alternatives, ", ", 480);
         if omitted > 0 {
             page.note(format!("+{omitted} other locations"));
         }
@@ -369,7 +376,7 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
             {
                 continue;
             }
-            if ["from ", "import ", "use ", "#include "]
+            if ["from ", "import ", "use ", "#include ", "#!["]
                 .iter()
                 .any(|p| line.starts_with(p))
             {
@@ -399,6 +406,12 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
                     names.insert(format!("{stem}_test.{ext}"));
                 }
             }
+            Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
+                for ext in ["ts", "tsx", "js"] {
+                    names.insert(format!("{stem}.test.{ext}"));
+                    names.insert(format!("{stem}.spec.{ext}"));
+                }
+            }
             Lang::Python => {
                 names.insert(format!("test_{stem}.py"));
             }
@@ -423,6 +436,26 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
             continue;
         };
         let text = crate::secrets::redact(&text);
+        if f.lang.family() == Lang::JavaScript {
+            let hints: Vec<_> = text
+                .lines()
+                .enumerate()
+                .filter(|(_, l)| {
+                    l.starts_with("import ")
+                        || l.starts_with("suite(")
+                        || l.starts_with("describe(")
+                })
+                .take(6)
+                .map(|(n, l)| format!("{} {l}", n + 1))
+                .collect();
+            page.list(
+                &format!("possible tests {}:", shown(&f.path)),
+                &hints,
+                "\n",
+                440,
+            );
+            continue;
+        }
         // Prefer the enclosing test group that actually mentions a requested
         // symbol. These are lexical hints only, even for an exact spelling.
         let targets: FxHashSet<_> = spans.iter().take(BLOCKS).map(|s| g.name(s.id)).collect();
@@ -511,12 +544,28 @@ fn compact_spans(
             page.note(format!("{} folded", count(folded, "forward declaration")));
         }
     }
+    // Prefer module-level functions under root src/ for bare JS/TS names.
+    // Keep locations for embedded copies and unrelated class members.
+    let mut primary_js = FxHashSet::default();
+    for s in merged.iter() {
+        let f = g.file(s.id.file);
+        if f.lang.family() == Lang::JavaScript
+            && f.path.starts_with("src/")
+            && g.def(s.id).parent.is_none()
+            && g.def(s.id).kind == crate::facts::Kind::Function
+        {
+            primary_js.insert(g.name(s.id));
+        }
+    }
     let mut alternatives = Vec::new();
     {
         let mut primary = std::collections::HashMap::new();
         merged.retain(|s| {
             let lang = g.file(s.id.file).lang.family();
-            if *primary.entry(g.name(s.id)).or_insert(lang) != lang {
+            let secondary_js = lang == Lang::JavaScript
+                && primary_js.contains(g.name(s.id))
+                && (g.def(s.id).parent.is_some() || !g.file(s.id.file).path.starts_with("src/"));
+            if secondary_js || *primary.entry(g.name(s.id)).or_insert(lang) != lang {
                 alternatives.push(format!("{}:{}", shown(&g.file(s.id.file).path), s.first));
                 seen.remove(&s.id);
                 return false;
@@ -525,4 +574,188 @@ fn compact_spans(
         });
     }
     alternatives
+}
+
+/// Extend small Rust declarations through adjacent impls. A tuple wrapper may
+/// delegate to a private sibling, whose own impls are part of the same edit.
+fn rust_bodies(engine: &Engine, spans: &mut [Span]) {
+    let g = engine.graph();
+    // Group only the bounded candidates and hold at most one syntax tree.
+    let mut candidates: Vec<_> = spans
+        .iter_mut()
+        .take(BLOCKS)
+        .filter(|s| {
+            g.file(s.id.file).lang == Lang::Rust
+                && matches!(
+                    g.def(s.id).kind,
+                    crate::facts::Kind::Struct | crate::facts::Kind::Enum
+                )
+        })
+        .collect();
+    candidates.sort_by_key(|s| s.id.file);
+    for group in candidates.chunk_by_mut(|a, b| a.id.file == b.id.file) {
+        let Some(text) = engine.current(group[0].id.file) else {
+            continue;
+        };
+        let Some(tree) = crate::lang::parse(Lang::Rust, &text, None) else {
+            continue;
+        };
+        for span in group {
+            let def = g.def(span.id);
+            let mut node = tree.root_node();
+            let row = def.line as usize - 1;
+            loop {
+                let mut cursor = node.walk();
+                let Some(child) = node
+                    .named_children(&mut cursor)
+                    .find(|n| n.start_position().row <= row && n.end_position().row >= row)
+                else {
+                    break;
+                };
+                node = child;
+                if matches!(node.kind(), "struct_item" | "enum_item") {
+                    break;
+                }
+            }
+            let source = |n: tree_sitter::Node<'_>| &text[n.byte_range()];
+            let name = g.name(span.id);
+            if !matches!(node.kind(), "struct_item" | "enum_item")
+                || node.child_by_field_name("name").map(source) != Some(name)
+            {
+                continue;
+            }
+            let inner = node
+                .child_by_field_name("body")
+                .filter(|b| {
+                    b.kind() == "ordered_field_declaration_list" && b.named_child_count() == 1
+                })
+                .and_then(|b| b.named_child(0))
+                .map(source);
+            let mut wrapper = false;
+            while let Some(next) = node.next_named_sibling() {
+                if next.has_error() || next.end_position().row + 1 > span.first as usize + 140 {
+                    break;
+                }
+                node = next;
+                match node.kind() {
+                    "attribute_item" | "line_comment" | "block_comment" => continue,
+                    "struct_item"
+                        if inner.is_some()
+                            && node.child_by_field_name("name").map(source) == inner =>
+                    {
+                        wrapper = true;
+                        continue;
+                    }
+                    "impl_item" => {
+                        let Some(mut ty) = node.child_by_field_name("type") else {
+                            break;
+                        };
+                        if ty.kind() == "generic_type" {
+                            ty = ty.child_by_field_name("type").unwrap_or(ty);
+                        }
+                        if source(ty) != name && !(wrapper && Some(source(ty)) == inner) {
+                            break;
+                        }
+                        if !wrapper || source(ty) == name {
+                            span.last = span.last.max(node.end_position().row as u32 + 1);
+                        }
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+}
+
+/// Crate-local test context. Never follow paths or print dependency values
+/// from the manifest. All paths shown must already be in the project index.
+fn cargo_hints(engine: &Engine, spans: &[Span], page: &mut Page) {
+    use crate::graph::parent_dir;
+    use crate::modules::{ancestors, within};
+    let g = engine.graph();
+    let mut visited = FxHashSet::default();
+    for span in spans {
+        let f = g.file(span.id.file);
+        if f.lang != Lang::Rust || page.room() < 96 {
+            continue;
+        }
+        let Some((dir, manifest)) = ancestors(parent_dir(&f.path))
+            .find_map(|dir| g.file_at(&within(dir, "Cargo.toml")).map(|id| (dir, id)))
+        else {
+            continue;
+        };
+        if g.file(manifest).skipped.is_some() || !visited.insert(manifest) {
+            continue;
+        }
+        if visited.len() > 2 {
+            break;
+        }
+        let Some(text) = engine.current(manifest) else {
+            continue;
+        };
+        let Ok(doc) = toml_edit::Document::parse(text.as_str()) else {
+            continue;
+        };
+        let mut hints = Vec::new();
+        for key in ["dependencies", "dev-dependencies"] {
+            if let Some(table) = doc.get(key).and_then(|t| t.as_table_like()) {
+                let names: Vec<_> = table
+                    .iter()
+                    .map(|(name, _)| name)
+                    .filter(|n| {
+                        n.len() <= 64
+                            && n.bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    })
+                    .take(6)
+                    .collect();
+                if !names.is_empty() {
+                    hints.push(format!(
+                        "{key}: {}",
+                        crate::secrets::redact(&names.join(", "))
+                    ));
+                }
+            }
+        }
+        if let Some(tests) = doc.get("test").and_then(|t| t.as_array_of_tables()) {
+            for test in tests.iter().take(3) {
+                if let Some(path) = test
+                    .get("path")
+                    .and_then(|v| v.as_str())
+                    .and_then(|v| g.file_at(&within(dir, v)))
+                {
+                    hints.push(format!("test {}", shown(&g.file(path).path)));
+                }
+            }
+        }
+        let base = within(dir, "src/");
+        // Use the existing index rather than opening neighboring sources.
+        for src in engine
+            .files()
+            .iter()
+            .filter(|src| {
+                src.lang == Lang::Rust
+                    && src.path.starts_with(&base)
+                    && !src.path[base.len()..].contains('/')
+            })
+            .take(16)
+        {
+            if let Some(d) = src
+                .defs
+                .iter()
+                .find(|d| d.kind == crate::facts::Kind::Module && src.str(d.name) == "tests")
+            {
+                hints.push(format!("mod tests {}:{}", shown(&src.path), d.line));
+                break;
+            }
+        }
+        if !hints.is_empty() {
+            page.list(
+                &format!("sample {}:", shown(&g.file(manifest).path)),
+                &hints,
+                " | ",
+                420,
+            );
+        }
+    }
 }
