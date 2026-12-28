@@ -10,10 +10,19 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from large import PINS
+from large import PINS as BASE_PINS
 
 import bench
 
+PINS = {
+    **BASE_PINS,
+    "ripgrep": "496a9db8afade4e21334133af92fabff15f7cf4e",
+    "rocksdb": "7391ca87524918220c9a87b459305d7459c5408f",
+}
+EXTRA = {
+    "ripgrep": """Extend grep_matcher::ByteSet with len/is_empty, union/intersection/difference (take &self and &ByteSet, return independent ByteSet), and iter(). Implement IntoIterator for &ByteSet yielding u8. The iterator must snapshot the set, be allocation-free, skip empty words rather than checking each byte, support sorted forward and reverse interleaving, ExactSizeIterator, FusedIterator and Clone. Make existing debug formatting reuse iteration. Document public APIs and add tests including interleaving across word boundaries, all bytes, empty sets and algebra to the existing matcher crate. Preserve old APIs. Cargo workspace dependencies unavailable. Compile via rustc --edition 2024 --crate-name grep_matcher --crate-type rlib --extern memchr="$MEMCHR" crates/matcher/src/lib.rs -o /tmp/libgrep_matcher.rlib. Use a private temp directory instead of sharing the example output path.""",
+    "rocksdb": """Extend RocksDB Slice and PinnableSlice with inline bool ConsumePrefix(const Slice&), ConsumeSuffix(const Slice&) and ConsumeUntil(const Slice& delimiter, std::string* token). ConsumeUntil removes through the first full delimiter and assigns the preceding bytes to token. Reject empty delimiters, null token or token aliasing the PinnableSlice backing string. On any failure leave all state including token unchanged. Empty prefix/suffix succeeds without mutation. Support binary data including null bytes, delimiters aliasing the input and overlapping occurrences. Preserve pinned external memory and cleanup lifetimes, update owned and caller-supplied buffers. Keep Slice layout unchanged. Document the APIs, share search logic and add regression tests in util/slice_test.cc. For standalone checks use clang++ -std=c++20 -Iinclude with util/cleanable.cc, without gtest. Use a private temp directory for checks.""",
+}
 TASKS = {
     "cpython": """Implement keyword-only strict_fields=False for csv.DictReader and csv.DictWriter. Reject non-bools with TypeError. Strict mode rejects duplicate field names with ValueError (including iterators, lazy header and reader fieldnames reassignment). Strict reader must raise csv.Error including physical line number on short or long nonblank rows and allow reading subsequent rows. Preserve blank-line skipping, lazy header, line_num and quoted multiline fields. Strict writer rejects missing or extra keys with ValueError even with extrasaction='ignore', including writerows, before emitting the offending row. Preserve writeheader, dialect support and all legacy defaults. Share validation, update Doc/library/csv.rst and add meaningful regression tests in Lib/test/test_csv.py. Local Python 3.13 supports loading Lib/csv.py directly with importlib, avoid adding all Lib to sys.path.""",
     "vscode": """Extend VS Code base common arraysFind findFirst, findLast, findFirstIdx and findLastIdx with a final optional stopExclusive index after fromIndex. Forward searches visit i<stopExclusive, backward i>stopExclusive. Preserve existing defaults and type guard overloads. With an explicit stop, require integer endpoints or throw RangeError before invoking predicates and clip the directional interval to valid indices (never visit outside it). Add compatible optional fromIndex and stopExclusive parameters to arrays.findAsync, preserving eager concurrent starts for the selected range, original indices, wait-for-all and first match in input order. Share forward bounds between sync and async. Document the APIs and add regression tests to existing suites including async and type narrowing. Use tsc --ignoreConfig --noCheck --target es2022 --module commonjs --outDir <temporary-dir> src/vs/base/common/arrays.ts and node on the emitted base/common/arrays.js for offline smoke checks. Full dependencies unavailable.""",
@@ -36,7 +45,11 @@ def main():
         action="store_true",
         help="Require reference or impact lookup in the mapout arm",
     )
+    p.add_argument(
+        "--extended", action="store_true", help="Include Rust ripgrep and C++ RocksDB"
+    )
     a = p.parse_args()
+    tasks = {**EXTRA, **TASKS} if a.extended else TASKS
     if a.full_graph:
         HINT["mapout"] = (
             "Use a preindexed full graph query at least once. Batch mapout find NAME... --limit 350 (references) or mapout impact NAME --limit 350 with independent shell reads. Avoid duplicate output."
@@ -63,6 +76,11 @@ def main():
         ):
             raise ValueError(root.name)
         child = env.copy()
+        if t == "ripgrep":
+            child["MEMCHR"] = os.environ["MEMCHR"]
+            child["PATH"] = (
+                str(Path(shutil.which("rustc")).parent) + os.pathsep + child["PATH"]
+            )
         if arm != "grep":
             child["PATH"] = str(getattr(a, arm).parent) + os.pathsep + child["PATH"]
         cmd = [
@@ -83,7 +101,7 @@ def main():
             bench.MODEL,
             "--effort",
             "medium",
-            TASKS[t] + COMMON + HINT[arm],
+            tasks[t] + COMMON + HINT[arm],
         ]
         log = a.out / (root.name + ".jsonl")
         start = time.monotonic()
@@ -112,7 +130,7 @@ def main():
     w = csv.writer(sys.stdout, lineterminator="\n")
     w.writerow(["project", "arm", "seconds", "tokens", "cached_input", "calls"])
     with ThreadPoolExecutor(3) as pool:
-        for t in TASKS:
+        for t in tasks:
             for row in pool.map(run, [(t, k) for k in HINT]):
                 w.writerow(row)
                 sys.stdout.flush()

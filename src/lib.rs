@@ -43,6 +43,7 @@ pub struct Engine {
     root: PathBuf,
     graph: Graph,
     load_on_refresh: bool,
+    reopen_after_call: bool,
     listing: walk::Listing,
     ranks: OnceLock<map::Ranks>,
     /// A file no longer had its indexed content while an answer was made.
@@ -81,6 +82,7 @@ impl Engine {
             root,
             graph: Graph::new(files),
             load_on_refresh,
+            reopen_after_call: false,
             listing: walk::Listing::default(),
             ranks: OnceLock::new(),
             changed: AtomicBool::new(false),
@@ -114,7 +116,11 @@ impl Engine {
         let (files, stats, dirty) = store::refresh(previous, &self.listing);
         if dirty {
             // An index that cannot be saved only costs time on the next run.
-            let _ = store::save(&self.root, &files);
+            if store::save(&self.root, &files).is_ok() {
+                // A cold parse or rewrite can retain expanded files or old file
+                // handles. Reopen a large snapshot once on the next MCP call.
+                self.reopen_after_call = files.len() > 512;
+            }
         }
         if initial || stats.parsed > 0 || stats.removed > 0 {
             self.load_on_refresh = false;
@@ -184,6 +190,12 @@ impl Engine {
         self.settled(|engine| find::find_json(engine, names))
     }
 
+    fn discard_graph(&mut self) {
+        self.graph = Graph::new(Vec::new());
+        self.ranks = OnceLock::new();
+        self.reopen_after_call = false;
+    }
+
     /// Answers from one state of the files, starting over if they change.
     fn settled<T>(&mut self, answer: impl Fn(&Engine) -> Result<T>) -> Result<T> {
         self.settled_for(false, answer)
@@ -198,12 +210,24 @@ impl Engine {
             self.refresh_for(ranking)?;
             self.changed = AtomicBool::new(false);
             let result = answer(self);
+            if store::damaged(self.files()) {
+                // Never return partial links from a failed disk read. Reparse
+                // the tree without consulting the suspect cache.
+                self.discard_graph();
+                self.load_on_refresh = false;
+                continue;
+            }
             if !self.changed.load(Ordering::Relaxed) {
                 return result;
             }
         }
         // Files that change this fast are left out of the answer.
-        answer(self)
+        self.refresh_for(ranking)?;
+        let result = answer(self);
+        if store::damaged(self.files()) {
+            bail!("index changed during query, retry")
+        }
+        result
     }
 
     /// What a symbol reaches, or without a name, what git says has changed.
@@ -370,17 +394,29 @@ impl Engine {
 
     /// Every use of the definition at `path:line`.
     pub fn references(&mut self, path: &str, line: u32) -> Result<Vec<Edge>> {
-        self.refresh()?;
-        let id = self
-            .definition_at(path, line)
-            .with_context(|| format!("no definition at {path}:{line}"))?;
-        Ok(links::references(&self.graph, &self.graph.same_symbol(id)))
+        self.settled(|engine| {
+            let id = engine
+                .definition_at(path, line)
+                .with_context(|| format!("no definition at {path}:{line}"))?;
+            Ok(links::references(
+                &engine.graph,
+                &engine.graph.same_symbol(id),
+            ))
+        })
     }
 }
 
 impl mcp::Tools for Engine {
     fn call(&mut self, name: &str, args: &Map<String, Value>) -> Result<String> {
-        match self.answer(name, args) {
+        let result = self.answer(name, args);
+        if self.reopen_after_call {
+            self.discard_graph();
+            self.load_on_refresh = true;
+        } else {
+            store::trim(&mut self.graph.files, 32 << 20);
+            self.graph.trim_lookups();
+        }
+        match result {
             Ok(text) => Ok(render::emit(&text)),
             Err(error) => bail!(render::emit(&format!("{error:#}"))),
         }

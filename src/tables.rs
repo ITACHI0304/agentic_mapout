@@ -2,18 +2,29 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use std::{
     ops::{Deref, DerefMut},
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
+
+use crate::store::Page;
+use crate::store::Tables;
+
+#[derive(Debug)]
+struct Disk<T> {
+    page: Arc<Page>,
+    select: fn(&Tables) -> &Table<T>,
+}
 
 #[derive(Debug)]
 pub struct Table<T> {
     values: OnceLock<Vec<T>>,
+    disk: Option<Box<Disk<T>>>,
     packed: Mutex<Option<Box<[u8]>>>,
 }
 
 impl<T> From<Vec<T>> for Table<T> {
     fn from(v: Vec<T>) -> Self {
         Self {
+            disk: None,
             values: OnceLock::from(v),
             packed: Mutex::new(None),
         }
@@ -23,6 +34,12 @@ impl<T> From<Vec<T>> for Table<T> {
 impl<T: DeserializeOwned> Deref for Table<T> {
     type Target = Vec<T>;
     fn deref(&self) -> &Vec<T> {
+        if let Some(disk) = &self.disk {
+            let Some(loaded) = disk.page.get() else {
+                return self.values.get_or_init(Vec::new);
+            };
+            return (disk.select)(loaded).deref();
+        }
         self.values.get_or_init(|| {
             // Only bytes already decoded and validated by facts::decode reach here.
             let bytes = self.packed.lock().unwrap().take().unwrap();
@@ -30,14 +47,31 @@ impl<T: DeserializeOwned> Deref for Table<T> {
         })
     }
 }
-impl<T: DeserializeOwned> DerefMut for Table<T> {
+impl<T: DeserializeOwned + Clone> DerefMut for Table<T> {
     fn deref_mut(&mut self) -> &mut Vec<T> {
+        if let Some(disk) = self.disk.take() {
+            let values = disk
+                .page
+                .get()
+                .map(|f| (disk.select)(f).deref().clone())
+                .unwrap_or_default();
+            self.values = OnceLock::from(values);
+        }
         let _ = self.deref();
         *self.packed.get_mut().unwrap() = None;
         self.values.get_mut().unwrap()
     }
 }
-impl<T: DeserializeOwned> Table<T> {
+impl<T: DeserializeOwned + Clone> Table<T> {
+    pub(crate) fn attach(&mut self, page: Arc<Page>, select: fn(&Tables) -> &Table<T>) {
+        self.values.take();
+        *self.packed.get_mut().unwrap() = None;
+        self.disk = Some(Box::new(Disk { page, select }));
+    }
+    pub(crate) fn page(&self) -> Option<&Arc<Page>> {
+        self.disk.as_ref().map(|d| &d.page)
+    }
+
     pub fn push(&mut self, item: T) {
         self.deref_mut().push(item)
     }
@@ -99,6 +133,7 @@ impl<'de, T: DeserializeOwned> Deserialize<'de> for Table<T> {
             return Err(D::Error::custom("trailing table bytes"));
         }
         Ok(Self {
+            disk: None,
             values: OnceLock::from(values),
             packed: Mutex::new(Some(bytes.into())),
         })

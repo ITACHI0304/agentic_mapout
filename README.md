@@ -146,24 +146,28 @@ The CLI exits after each command. An MCP client can keep its server alive betwee
 
 The first `find --nav` builds a separate local definition index in `.mapout/nav.bin`. Later runs check the file listing, reparse changed or unsettled files and read source only for requested excerpts. The compact index is scanned for matches. Using both modes stores both indexes.
 
-Full graph queries still read and validate the whole index. They keep larger type and reference tables packed until a query needs them. A project ranking uses every reference, so it keeps those decoded. MCP reuses expanded tables across calls. A navigation request leaves an already loaded graph in memory. New builds invalidate older caches automatically.
+Full graph queries load the directory, definitions, strings, imports and small records first. Mapout reads larger type and reference pages from the local index as needed and checks each page before use. Project ranking uses stored name counts. Older indexes rebuild automatically.
+
+Between MCP requests, mapout keeps up to 32 MiB of decoded page sequences and budgets about 16 MiB for per-file lookup caches. **These limits cover only those caches.** The directory, graph, inline records and working memory can take substantially more RAM.
 
 ### Larger repositories
 
-For exact definitions, **`find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code** in median warm CLI measurements. With numbered source the figures were 38 and 57 MiB. The separate caches occupied 5.8 and 31.4 MiB.
+Median warm reference lookups on Apple silicon, compared with 731bd96. Mixed MCP covers six requests in one process.
 
-Median peak RAM in warm full-graph queries on Apple silicon fell across both repositories. The MCP column covers six requests in one process.
-
-| Project | References | Impact | Mixed MCP | MCP definitions only |
+| Project | References peak | References time | Mixed MCP peak | Mixed MCP time |
 |---|---:|---:|---:|---:|
-| CPython | 173 → 131 MiB | 173 → 131 MiB | 201 → 159 MiB | 20 MiB |
-| VS Code | 798 → 564 MiB | 797 → 564 MiB | 833 → 597 MiB | 60 MiB |
+| ripgrep | 11.8 → 12.0 MiB | 10.9 → 12.7 ms | 38 → 37 MiB | 329 → 333 ms |
+| RocksDB | 104 → 95 MiB | 111 → 108 ms | 140 → 134 MiB | 698 → 701 ms |
+| CPython | 131 → 107 MiB | 53 → 53 ms | 159 → 135 MiB | 735 → 773 ms |
+| VS Code | 563 → 427 MiB | 258 → 214 ms | 598 → 461 MiB | 904 → 989 ms |
 
-Reference lookup medians went from 44.5 to 43.5 ms on CPython and from 210.7 to 186.8 ms on VS Code. Initial indexing can use more memory. [RAM, speed and 30-request measurements](bench/RESULTS.md#resource-probes)
+Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code. [Native probes and 30-request memory samples](bench/RESULTS.md#native-process-measurements)
 
 ## Results
 
-**Larger coding tasks.** We ran 12 Astra 6.3 medium sessions adding strict CSV handling to CPython and bounded synchronous and asynchronous searches to VS Code. All 12 edits passed the focused behavior checks. Mapout used 568,470 total tokens, grep and rg used 581,253 and CodeGraph used 719,915. Excluding cached input, grep used 63,365 tokens and mapout used 64,066. Grep also had the lowest mean completion time. These two tasks give a small sample. [Results by round and executable checks](bench/RESULTS.md#full-graph-and-mcp)
+**Four coding tasks.** All 12 Astra 6.3 medium edits passed focused checks across Rust, C++, Python and TypeScript. Mapout used **635,051 total tokens**, 24.3% more than grep and rg (511,056) and 1.6% more than CodeGraph (625,224). Excluding cached input, mapout used 60,719 tokens, grep used 63,052 and CodeGraph used 63,745. Mapout took the most model calls and had the longest mean completion time. We ran each combination once on the first disk-backed build, before the final ranking and cache changes. [Tasks, timings and limitations](bench/RESULTS.md#coding-outcomes)
+
+**Earlier two-project coding benchmark.** We ran 12 Astra 6.3 medium sessions adding strict CSV handling to CPython and bounded synchronous and asynchronous searches to VS Code. All 12 edits passed the focused behavior checks. Mapout used 568,470 total tokens, grep and rg used 581,253 and CodeGraph used 719,915. Excluding cached input, grep used 63,365 tokens and mapout used 64,066. Grep also had the lowest mean completion time. These two tasks give a small sample. [Results by round and executable checks](bench/RESULTS.md#full-graph-and-mcp)
 
 **Four navigation tasks, two runs each.** With Astra 6.3 medium, filtered navigation and shell search used 164,522 total tokens across eight correct answers. Grep used 174,470 and CodeGraph used 207,806, also with eight correct answers each. The filtered follow-up reused the controls from the initial comparison and included a batching hint. Excluding cached input, mapout used 5.6% more tokens than grep. [Measurements, prompts and limitations](bench/RESULTS.md#selective-definition-navigation)
 

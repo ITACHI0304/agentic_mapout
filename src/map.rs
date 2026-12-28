@@ -78,15 +78,12 @@ type Names<'g> = FxHashMap<(Lang, &'g str), Vec<DefId>>;
 /// Definitions in other files that a file's names could mean.
 fn links_from(g: &Graph, file: u32, names: &Names) -> Vec<(DefId, f64)> {
     let facts = g.file(file);
-    let mut counts: FxHashMap<Sym, f64> = FxHashMap::default();
-    for r in &facts.refs {
-        *counts.entry(r.name).or_default() += 1.0;
-    }
+    let counts = crate::store::reference_counts(facts);
     let mut out = Vec::new();
-    for (sym, n) in counts {
+    for &(sym, n) in counts.iter() {
         let defs = names.get(&(facts.lang.family(), facts.str(sym)));
         if let Some(defs) = defs.filter(|d| d.len() <= COMMON) {
-            let weight = f64::sqrt(n) / defs.len() as f64;
+            let weight = f64::from(n).sqrt() / defs.len() as f64;
             let others = defs.iter().filter(|d| d.file != file);
             out.extend(others.map(|d| (*d, weight)));
         }

@@ -423,6 +423,40 @@ impl Graph {
         }
     }
 
+    /// Bound derived per-file caches separately from the disk page cache.
+    /// Rebuilding a slot is safe between MCP requests.
+    pub(crate) fn trim_lookups(&mut self) {
+        let mut left = 16usize << 20;
+        for (file, (scopes, imports)) in self
+            .scopes
+            .iter_mut()
+            .zip(&mut self.import_places)
+            .enumerate()
+        {
+            if let Some(scope) = scopes.get() {
+                let cost = scope.capacity() * size_of::<((u32, Sym), Vec<u32>)>()
+                    + self.files[file].defs.len() * 16;
+                if cost > left {
+                    scopes.take();
+                } else {
+                    left -= cost;
+                }
+            }
+            if let Some(places) = imports.get() {
+                let cost = places.capacity() * size_of::<Vec<Place>>()
+                    + places
+                        .iter()
+                        .map(|v| v.capacity() * size_of::<Place>())
+                        .sum::<usize>();
+                if cost > left {
+                    imports.take();
+                } else {
+                    left -= cost;
+                }
+            }
+        }
+    }
+
     fn scope(&self, file: u32) -> &Scope {
         self.scopes[file as usize].get_or_init(|| {
             let mut scope = Scope::default();

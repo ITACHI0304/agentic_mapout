@@ -408,6 +408,9 @@ pub struct Strings {
 }
 
 impl Strings {
+    pub(crate) fn contains_id(&self, id: Sym) -> bool {
+        (id as usize) < self.ends.len()
+    }
     pub fn from_sorted<'a>(items: impl Iterator<Item = &'a str>) -> Strings {
         let mut out = Strings::default();
         for item in items {
@@ -454,10 +457,8 @@ pub struct FileFacts {
     /// Declared package, for languages where it matters.
     pub package: String,
     pub strings: Strings,
-    pub tys: crate::tables::Table<Ty>,
     #[serde(deserialize_with = "bounded::vec")]
     pub defs: Vec<Def>,
-    pub refs: crate::tables::Table<Ref>,
     #[serde(deserialize_with = "bounded::vec")]
     pub imports: Vec<Import>,
     /// Types and the interfaces they are declared to have somewhere else, as
@@ -471,6 +472,9 @@ pub struct FileFacts {
     #[serde(deserialize_with = "bounded::vec")]
     pub surface: Vec<SurfaceFact>,
     pub config: Config,
+    // Keep these last. The on-disk directory stores the preceding fields.
+    pub tys: crate::tables::Table<Ty>,
+    pub refs: crate::tables::Table<Ref>,
 }
 
 impl FileFacts {
@@ -537,6 +541,10 @@ impl FileFacts {
     /// The writer numbers definitions and types in construction order. Requiring
     /// earlier parents and operands also rules out cycles without recursion.
     pub(crate) fn valid(&self) -> bool {
+        self.valid_with(None)
+    }
+
+    fn valid_with(&self, deferred: Option<usize>) -> bool {
         let strings = &self.strings;
         let mut prev = 0;
         for &end in &strings.ends {
@@ -554,55 +562,15 @@ impl FileFacts {
             || std::path::Path::new(&self.path)
                 .components()
                 .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            || !self
-                .tys
-                .starts_with(&[Ty::Unknown, Ty::Nothing, Ty::External])
         {
             return false;
         }
         let sym = |s: Sym| (s as usize) < strings.ends.len();
         let def = |d: u32| (d as usize) < self.defs.len();
         let scope = |e: u32| e == 0 || def(e - 1);
-        let ty = |t: TyId| (t as usize) < self.tys.len();
-        for (i, t) in self.tys.iter().enumerate().skip(3) {
-            let child = |c: TyId| (c as usize) < i;
-            let ok = match t {
-                Ty::Unknown | Ty::Nothing | Ty::External => false,
-                Ty::Name(s, e) => sym(*s) && scope(*e),
-                Ty::Builtin(s) | Ty::ModulePath(s) => sym(*s),
-                Ty::Attr(c, s) | Ty::Part(c, s) | Ty::Param(s, c) => child(*c) && sym(*s),
-                Ty::Call(c, a) | Ty::Applied(c, a) | Ty::Scoped(c, a) | Ty::Fn(a, c) => {
-                    child(*c) && a.iter().copied().all(child)
-                }
-                Ty::Tuple(a) => a.iter().copied().all(child),
-                // The extractor always flattens unions before interning.
-                Ty::Union(a) => {
-                    a.len() <= crate::lang::MAX_UNION + 1
-                        && a.iter()
-                            .all(|&c| child(c) && !matches!(self.ty(c), Ty::Union(_)))
-                }
-                Ty::Mapped(a, b) | Ty::Map(a, b) => child(*a) && child(*b),
-                Ty::SelfInst(d) | Ty::SelfClass(d) | Ty::Super(d) | Ty::Def(d) => def(*d),
-                Ty::Import(j) => {
-                    self.imports
-                        .get(*j as usize)
-                        .is_some_and(|import| match import.what {
-                            What::Path(t) | What::Glob(t) => child(t),
-                            _ => true,
-                        })
-                }
-                Ty::Inst(c)
-                | Ty::Seq(c)
-                | Ty::Elem(c)
-                | Ty::Index(c)
-                | Ty::Nth(c, _)
-                | Ty::Unwrap(c)
-                | Ty::Enter(c)
-                | Ty::ArgOf { callee: c, .. } => child(*c),
-            };
-            if !ok {
-                return false;
-            }
+        let ty = |t: TyId| (t as usize) < deferred.unwrap_or_else(|| self.tys.len());
+        if deferred.is_none() && !Bounds::new(self).valid(&self.tys, &self.refs) {
+            return false;
         }
         let line = |n: u32| (1..=1_000_001).contains(&n);
         self.defs.iter().enumerate().all(|(i, d)| {
@@ -621,22 +589,17 @@ impl FileFacts {
                     .chain(&d.type_params)
                     .copied()
                     .all(ty)
-        }) && self
-            .refs
-            .iter()
-            .all(|r| line(r.line) && sym(r.name) && ty(r.target) && r.from.is_none_or(def))
-            && self.imports.iter().all(|i| {
-                line(i.line)
-                    && scope(i.encl)
-                    && sym(i.alias)
-                    && sym(i.module)
-                    && match i.what {
-                        What::Item(s) => sym(s),
-                        What::Path(t) | What::Glob(t) => ty(t),
-                        _ => true,
-                    }
-            })
-            && self.impls.iter().all(|&(a, b)| ty(a) && ty(b))
+        }) && self.imports.iter().all(|i| {
+            line(i.line)
+                && scope(i.encl)
+                && sym(i.alias)
+                && sym(i.module)
+                && match i.what {
+                    What::Item(s) => sym(s),
+                    What::Path(t) | What::Glob(t) => ty(t),
+                    _ => true,
+                }
+        }) && self.impls.iter().all(|&(a, b)| ty(a) && ty(b))
             && self.exports.iter().all(|&(s, t)| sym(s) && ty(t))
             && self.surface.iter().all(|s| {
                 line(s.line)
@@ -649,6 +612,97 @@ impl FileFacts {
     }
 }
 
+/// Everything a table page needs to validate links into its directory record.
+#[derive(Debug, Clone)]
+pub(crate) struct Bounds {
+    symbols: usize,
+    definitions: usize,
+    imports: Box<[Option<TyId>]>,
+}
+
+impl Bounds {
+    pub(crate) fn new(f: &FileFacts) -> Self {
+        Self {
+            symbols: f.strings.ends.len(),
+            definitions: f.defs.len(),
+            imports: f
+                .imports
+                .iter()
+                .map(|import| match import.what {
+                    What::Path(t) | What::Glob(t) => Some(t),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+    pub(crate) fn valid(&self, tys: &[Ty], refs: &[Ref]) -> bool {
+        if !tys.starts_with(&[Ty::Unknown, Ty::Nothing, Ty::External]) {
+            return false;
+        }
+        let sym = |s: Sym| (s as usize) < self.symbols;
+        let def = |d: u32| (d as usize) < self.definitions;
+        let scope = |e: u32| e == 0 || def(e - 1);
+        for (i, t) in tys.iter().enumerate().skip(3) {
+            let child = |c: TyId| (c as usize) < i;
+            let ok = match t {
+                Ty::Unknown | Ty::Nothing | Ty::External => false,
+                Ty::Name(s, e) => sym(*s) && scope(*e),
+                Ty::Builtin(s) | Ty::ModulePath(s) => sym(*s),
+                Ty::Attr(c, s) | Ty::Part(c, s) | Ty::Param(s, c) => child(*c) && sym(*s),
+                Ty::Call(c, a) | Ty::Applied(c, a) | Ty::Scoped(c, a) | Ty::Fn(a, c) => {
+                    child(*c) && a.iter().copied().all(child)
+                }
+                Ty::Tuple(a) => a.iter().copied().all(child),
+                // The extractor always flattens unions before interning.
+                Ty::Union(a) => {
+                    a.len() <= crate::lang::MAX_UNION + 1
+                        && a.iter()
+                            .all(|&c| child(c) && !matches!(tys[c as usize], Ty::Union(_)))
+                }
+                Ty::Mapped(a, b) | Ty::Map(a, b) => child(*a) && child(*b),
+                Ty::SelfInst(d) | Ty::SelfClass(d) | Ty::Super(d) | Ty::Def(d) => def(*d),
+                Ty::Import(j) => self
+                    .imports
+                    .get(*j as usize)
+                    .is_some_and(|t| t.is_none_or(child)),
+                Ty::Inst(c)
+                | Ty::Seq(c)
+                | Ty::Elem(c)
+                | Ty::Index(c)
+                | Ty::Nth(c, _)
+                | Ty::Unwrap(c)
+                | Ty::Enter(c)
+                | Ty::ArgOf { callee: c, .. } => child(*c),
+            };
+            if !ok {
+                return false;
+            }
+        }
+        refs.iter().all(|r| {
+            (1..=1_000_001).contains(&r.line)
+                && sym(r.name)
+                && (r.target as usize) < tys.len()
+                && r.from.is_none_or(def)
+        })
+    }
+}
+
+/// The empty table placeholders make this a valid FileFacts wire record.
+/// Validate the directory now, then validate every link when reading its page.
+pub(crate) fn directory(blob: &[u8], count: usize) -> Option<FileFacts> {
+    if !(3..=2_000_000).contains(&count) {
+        return None;
+    }
+    let (facts, rest) = bounded::with_budget(blob.len(), || {
+        postcard::take_from_bytes::<FileFacts>(blob).ok()
+    })?;
+    (rest.is_empty()
+        && facts.tys.is_empty()
+        && facts.refs.is_empty()
+        && facts.valid_with(Some(count)))
+    .then_some(facts)
+}
+
 /// Decodes one file's facts with bounded sequence expansion and validates it.
 pub(crate) fn decode(blob: &[u8], ranking: bool) -> Option<FileFacts> {
     let (mut facts, rest) = bounded::with_budget(blob.len(), || {
@@ -658,7 +712,7 @@ pub(crate) fn decode(blob: &[u8], ranking: bool) -> Option<FileFacts> {
         return None;
     }
     facts.tys.defer();
-    // Global ranking counts every reference. Keep the validated vector for it.
+    // Inline records have no frequency summary. Keep their references for ranking.
     if ranking {
         facts.refs.keep_decoded();
     } else {
@@ -694,13 +748,21 @@ pub(crate) mod bounded {
     }
 
     pub(crate) fn with_budget<R>(blob_len: usize, work: impl FnOnce() -> R) -> R {
+        measured(blob_len, work).0
+    }
+
+    // Sequence charges include nested boxed argument lists. The cache
+    // reuses these checked lengths instead of guessing from compressed size.
+    pub(crate) fn measured<R>(blob_len: usize, work: impl FnOnce() -> R) -> (R, usize) {
         let space = blob_len
             .saturating_mul(EXPANSION)
             .saturating_add(FLOOR_BYTES)
             .min(MAX_BYTES);
         let previous = BUDGET.replace(Some((MAX_ITEMS, space)));
         let _reset = Reset(previous);
-        work()
+        let result = work();
+        let remaining = BUDGET.get().unwrap().1;
+        (result, space - remaining)
     }
 
     fn reserve<E: de::Error>(count: usize, elem_size: usize) -> Result<(), E> {

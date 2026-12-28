@@ -9,8 +9,13 @@ import sys
 import time
 from pathlib import Path
 
-from large import PINS, timed
+from coding import PINS
+from large import timed
 
+EXTRA = {
+    "ripgrep": ("ByteSet", "crates/matcher/src/lib.rs", "*.rs"),
+    "rocksdb": ("PinnableSlice", "include/rocksdb/slice.h", "*.h"),
+}
 CASES = {
     "cpython": ("DictReader", "Lib/csv.py", "*.py"),
     "vscode": ("findAsync", "src/vs/base/common/arrays.ts", "*.ts"),
@@ -56,12 +61,15 @@ def main():
     parser = argparse.ArgumentParser()
     for k in ["root", "before", "after", "codegraph"]:
         parser.add_argument("--" + k, type=lambda x: Path(x).resolve(), required=True)
+    parser.add_argument("--extended", action="store_true")
     a = parser.parse_args()
     w = csv.writer(sys.stdout, lineterminator="\n")
     w.writerow(
         ["project", "probe", "arm", "rep", "seconds", "rss_bytes", "output_bytes"]
     )
-    for task, (sym, path, glob) in CASES.items():
+    for task, (sym, path, glob) in (
+        {**EXTRA, **CASES} if a.extended else CASES
+    ).items():
         roots = {
             k: a.root / f"{task}-{k}" for k in ["before", "after", "codegraph", "grep"]
         }

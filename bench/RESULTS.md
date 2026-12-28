@@ -2,7 +2,67 @@
 
 Measured on 27–28 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Disk-backed graph and four-language coding benchmark
+
+We compared the release build at 731bd96 with on-demand loading. The index stores the project directory, definitions, strings, import metadata and small inline records up front. Type and reference data of at least 1 KiB per file goes into separate pages in the same atomic snapshot. The directory also includes per-file name frequencies so project ranking can skip reference pages.
+
+A normal lookup reads the directory and fetches relevant pages by offset from the original file descriptor. The reader checks each page digest, bounds and links before use. A failed read invalidates the result and triggers a fresh parse. Index rewrites copy unchanged pages without expanding them. Upgrading invalidates older indexes.
+
+After each MCP request the server budgets 32 MiB for decoded page sequences and approximately 16 MiB for per-file scope and import lookups. Recent pages get priority. The directory, graph-wide structures, inline records, temporary query allocations and allocator overhead remain outside these budgets. New parses and global rankings may consume more RAM. After a successful rewrite on more than 512 files, the server releases the graph and reopens it on the next graph request.
+
+### Coding outcomes
+
+We ran one fresh Astra 6.3 medium session per tool per task, with the three arms running concurrently for each project. Each graph arm had prebuilt indexes and could use shell search. The mapout hint required a reference or impact query. All arms were asked to edit, add tests and verify their changes. The [12 CLI usage records](agent/demand-coding.csv) include cached input in total tokens. Times exclude index setup. Trials used the first disk-backed build. The final build also avoids rereading directory data on page faults, uses frequency summaries for ranking and accounts for decoded sequence sizes when trimming MCP. The native measurements below use the final build.
+
+- Rust, [ripgrep](https://github.com/BurntSushi/ripgrep/tree/496a9db8afade4e21334133af92fabff15f7cf4e). Add byte-set algebra and an allocation-free, exact-size, double-ended iterator. [Independent checks](agent/byte_set.rs) cover iteration order, snapshots, word boundaries, debug formatting and set operations.
+- C++, [RocksDB](https://github.com/facebook/rocksdb/tree/7391ca87524918220c9a87b459305d7459c5408f). Add binary-safe prefix, suffix and delimiter consumption to Slice and PinnableSlice. [Independent checks](agent/consume_slice.cc) cover owned buffers, external storage, aliasing and pinned cleanup.
+- Python, CPython. Add strict dictionary CSV reading and writing, tests and documentation. [CSV checks](agent/strict_csv.py).
+- TypeScript, VS Code. Add bounded synchronous and asynchronous searches, preserve ordering and test range handling. [Array checks](agent/array_ranges.cjs).
+
+| Tool | Focused checks | Total tokens | Tokens excluding cached input | Model calls | Mean elapsed |
+|---|---:|---:|---:|---:|---:|
+| mapout | 4/4 | 635,051 | 60,719 | 34 | 101.8 s |
+| CodeGraph | 4/4 | 625,224 | 63,745 | 32 | 94.6 s |
+| grep and rg | 4/4 | 511,056 | 63,052 | 26 | 86.8 s |
+
+Mapout used the fewest total tokens on ripgrep. On RocksDB it took 11 model calls versus 7 for grep, and on CPython it took 9 versus 6. These two tasks accounted for 111,435 extra tokens versus grep. Cached context counts again on each call. The trials do not establish a cost saving or isolate why the agents took different numbers of steps. These are focused checks, not full upstream test suites. One trial per combination gives no estimate of run-to-run variation.
+
+### Native process measurements
+
+We measured resident memory separately from agent tokens. CLI probes cover ByteSet, PinnableSlice, DictReader and findAsync. CodeGraph receives the defining path. Git grep searches tracked language files, restricted to headers for RocksDB. Mapout resolves references across files. These commands return different amounts of information. Each [warm probe](agent/demand-memory.csv) has five alternating repetitions after a warm-up. The full reference probe uses JSON. Mixed MCP runs find, packed find and impact twice in one process. We required matching before and after answers for each paired command.
+
+Median peak MiB and elapsed milliseconds per command (MiB / ms). The last column shows [resident MiB after 30 MCP requests](agent/demand-resident.csv) cycling through ten symbols three times in a single server per build. Arrows run from 731bd96 to this build.
+
+| Project | References | CodeGraph | Git grep | Mixed MCP | Resident after 30 |
+|---|---:|---:|---:|---:|---:|
+| ripgrep | 11.8 / 10.9 → 12.0 / 12.7 | 75.3 / 126.1 | 6.7 / 13.5 | 38.1 / 329.4 → 37.4 / 333.0 | 48.0 → 48.4 |
+| RocksDB | 103.5 / 110.6 → 94.9 / 107.6 | 86.0 / 105.1 | 8.3 / 16.7 | 140.3 / 698.0 → 133.5 / 700.8 | 154.5 → 143.4 |
+| CPython | 130.5 / 53.3 → 106.6 / 53.1 | 75.3 / 100.9 | 9.0 / 28.9 | 159.2 / 734.6 → 135.2 / 772.7 | 192.9 → 171.9 |
+| VS Code | 562.6 / 257.8 → 426.7 / 213.8 | 75.0 / 102.6 | 28.4 / 174.9 | 598.0 / 903.6 → 461.2 / 989.0 | 917.9 → 739.6 |
+
+Mixed MCP used less peak memory and took longer on all four projects. CPython packed lookup also slowed from 294.3 to 324.1 ms. VS Code project ranking fell from 735.7 to 497.9 MiB and from 601.1 to 574.6 ms. The old and new builds also matched on 182 replay queries across LevelDB, Hono and Django.
+
+### Reproduce the four-language experiment
+
+Use the earlier [checkout instructions](#reproduction) with the pinned ripgrep and rocksdb repositories added. Build OLD from 731bd96 and NEW from this revision. Use disposable clean checkouts and external log directories. For the native probes, use the before, after, codegraph and grep suffixes. Initialize CodeGraph 1.6.7 locally. Use the same directory layout for the rotating MCP test, which samples the server process with ps.
+
+```sh
+python3 bench/agent/graph_memory.py --extended --root "$ROOT" --before "$OLD" --after "$NEW" --codegraph "$CG"
+python3 bench/agent/graph_resident.py --rotate --root "$ROOT" --before "$OLD" --after "$NEW"
+```
+
+For live trials, use clean disposable copies under JOBS with mapout, codegraph and grep suffixes. Prebuild the mapout graph and CodeGraph index per project. Set MEMCHR_SRC to the local memchr 2.8.4 crate root. The Rust checks use rustc directly because the full workspace dependencies were unavailable offline. The C++ checks use clang++ with util/cleanable.cc. The coding command edits the disposable copies and consumes the signed-in ChatGPT allowance. Keep event logs private.
+
+```sh
+export MEMCHR="$OUT/libmemchr.rlib"
+rustc --edition 2021 --crate-name memchr --crate-type rlib "$MEMCHR_SRC/src/lib.rs" -o "$MEMCHR"
+python3.13 bench/agent/coding.py --extended --full-graph --root "$JOBS" --out "$LOGS" --mapout "$NEW" --codegraph "$CG" --use-chatgpt-allowance
+python3.13 bench/agent/grade_extended.py --root "$JOBS"
+```
+
 ## Full graph and MCP
+
+This earlier comparison describes the previous index format.
 
 On 28 December 2026 we compared 9ee3620 with the selective table build on the CPython and VS Code revisions below. The full graph still reads the index and temporarily decodes and validates all files. It keeps nontrivial type and reference tables packed until needed, with a shared copy of each expanded table. An initial project-wide map keeps the decoded references because ranking counts all of them. New parses start expanded. Cold builds, broad searches and long sessions touching many files can use more memory.
 
