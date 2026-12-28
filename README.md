@@ -54,6 +54,8 @@ On Windows use `.\.mapout\bin\mapout.exe`. The [Unix](install.sh) and [PowerShel
 
 Setup writes project-local MCP settings for Codex, Claude Code, Cursor and Antigravity, plus Gemini CLI when `.gemini/` exists. It adds a short instruction block to `AGENTS.md` and `CLAUDE.md`. Review the files flagged as machine-specific before committing. The index is local. Source returned to your agent is subject to that agent's data-handling settings.
 
+For definition locations, MCP `find` accepts `{"name":"Store.get Store.save","nav":true}`. To include matching numbered lines in those definitions, use `{"name":"Store.get Store.save","lines":"return|throw"}`. The regex implies navigation mode. Either request can start without loading the reference graph.
+
 For a one-shot edit, MCP `find` accepts `{"name":"Store.get Store.save","pack":true}`. For overlapping reads, use a unique session ID per task. In this example the second read excludes any lines already returned from the same file version.
 
 ```json
@@ -95,7 +97,7 @@ For a navigation question, batch the names and the source check together. For ex
 mapout find --nav urlsplit _urlsplit --lines 'fragment|query'
 ```
 
-`--nav` is CLI-only. It accepts up to 32 exact names or immediate `Owner.method` pairs. Use `--body` for numbered nonblank source or `--lines REGEX` for matching lines within those ranges. The default budget is 800 estimated tokens. Multiple files can define the same name. Check the paths before editing. Use ordinary `find` for references, aliases and path queries, and grep for literal text such as test titles.
+Navigation accepts up to 32 exact names or immediate `Owner.method` pairs. Use `--body` for numbered nonblank source or `--lines REGEX` for matching lines within those ranges. The default budget is 800 estimated tokens. Multiple files can define the same name. Check the paths before editing. Use ordinary `find` for references, aliases and path queries, and grep for literal text such as test titles.
 
 Useful options:
 
@@ -142,15 +144,26 @@ On an Apple silicon Mac, the offline archive was **3.35 MiB** and the installed 
 
 The CLI exits after each command. An MCP client can keep its server alive between calls. These are measurements for the native program alone, excluding the agent and model. Larger projects and multiple clients may use more. [Measurements](bench/agent/footprint.csv) and [method](bench/agent/THREE_WAY.md#resource-use).
 
-The first `find --nav` builds a separate local definition index in `.mapout/nav.bin`. Later runs check the file listing, reparse changed or unsettled files and read source only for requested excerpts. The compact index is scanned for matches. Regular `find`, `--pack`, `impact` and MCP still use the full graph. Using both modes stores both indexes.
+The first `find --nav` builds a separate local definition index in `.mapout/nav.bin`. Later runs check the file listing, reparse changed or unsettled files and read source only for requested excerpts. The compact index is scanned for matches. Using both modes stores both indexes.
+
+Full graph queries still read and validate the whole index. They keep larger type and reference tables packed until a query needs them. A project ranking uses every reference, so it keeps those decoded. MCP reuses expanded tables across calls. A navigation request leaves an already loaded graph in memory. New builds invalidate older caches automatically.
 
 ### Larger repositories
 
 For exact definitions, **`find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code** in median warm CLI measurements. With numbered source the figures were 38 and 57 MiB. The separate caches occupied 5.8 and 31.4 MiB.
 
-In an earlier full-graph comparison on CPython, median peak RAM for a warm packed lookup fell from **212 to 199 MiB**. On VS Code it fell from **889 to 821 MiB**. Median lookup time changed by less than 1 ms on each repository. CodeGraph used about 75–77 MiB and git grep used 10–28 MiB for narrower lookups. These are separate native CLI commands. When building a fresh index, mapout reached a median peak of 514 MiB on CPython and 1,463 MiB on VS Code.
+Median peak RAM in warm full-graph queries on Apple silicon fell across both repositories. The MCP column covers six requests in one process.
+
+| Project | References | Impact | Mixed MCP | MCP definitions only |
+|---|---:|---:|---:|---:|
+| CPython | 173 → 131 MiB | 173 → 131 MiB | 201 → 159 MiB | 20 MiB |
+| VS Code | 798 → 564 MiB | 797 → 564 MiB | 833 → 597 MiB | 60 MiB |
+
+Reference lookup medians went from 44.5 to 43.5 ms on CPython and from 210.7 to 186.8 ms on VS Code. Initial indexing can use more memory. [RAM, speed and 30-request measurements](bench/RESULTS.md#resource-probes)
 
 ## Results
+
+**Larger coding tasks.** We ran 12 Astra 6.3 medium sessions adding strict CSV handling to CPython and bounded synchronous and asynchronous searches to VS Code. All 12 edits passed the focused behavior checks. Mapout used 568,470 total tokens, grep and rg used 581,253 and CodeGraph used 719,915. Excluding cached input, grep used 63,365 tokens and mapout used 64,066. Grep also had the lowest mean completion time. These two tasks give a small sample. [Results by round and executable checks](bench/RESULTS.md#full-graph-and-mcp)
 
 **Four navigation tasks, two runs each.** With Astra 6.3 medium, filtered navigation and shell search used 164,522 total tokens across eight correct answers. Grep used 174,470 and CodeGraph used 207,806, also with eight correct answers each. The filtered follow-up reused the controls from the initial comparison and included a batching hint. Excluding cached input, mapout used 5.6% more tokens than grep. [Measurements, prompts and limitations](bench/RESULTS.md#selective-definition-navigation)
 

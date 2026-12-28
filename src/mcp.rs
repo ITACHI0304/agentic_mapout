@@ -21,11 +21,13 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "find",
-        description: "NAME Class.method path:line (spaces). body, guesses, pack or session ID for new source incl path:1-20.",
+        description: "NAME Class.method path:line (spaces). nav: definitions, lines: regex. body, guesses, pack or session ID (path:1-20).",
         fields: &[
             ("name", "string"),
             ("body", "boolean"),
             ("pack", "boolean"),
+            ("nav", "boolean"),
+            ("lines", "string"),
             ("session", "string"),
             ("guesses", "boolean"),
         ],

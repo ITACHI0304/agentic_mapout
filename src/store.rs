@@ -46,7 +46,11 @@ fn now() -> i64 {
 
 /// Reads the saved index. Anything wrong with it means starting over.
 pub fn load(root: &Path) -> Vec<Arc<FileFacts>> {
-    read_index(&index_file(root)).unwrap_or_default()
+    load_for(root, false)
+}
+
+pub fn load_for(root: &Path, ranking: bool) -> Vec<Arc<FileFacts>> {
+    read_index(&index_file(root), ranking).unwrap_or_default()
 }
 
 fn open_regular(path: &Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
@@ -133,8 +137,8 @@ fn identity(file: &std::fs::File) -> Option<[u8; 32]> {
     Some(id)
 }
 
-fn read_index(path: &Path) -> Option<Vec<Arc<FileFacts>>> {
-    read_cache(path, MAX_INDEX).and_then(|body| decode_index(&body))
+fn read_index(path: &Path, ranking: bool) -> Option<Vec<Arc<FileFacts>>> {
+    read_cache(path, MAX_INDEX).and_then(|body| decode_index(&body, ranking))
 }
 
 pub(crate) fn read_cache(path: &Path, max: u64) -> Option<Vec<u8>> {
@@ -166,7 +170,7 @@ pub(crate) fn read_cache(path: &Path, max: u64) -> Option<Vec<u8>> {
     Some(body)
 }
 
-fn decode_index(body: &[u8]) -> Option<Vec<Arc<FileFacts>>> {
+fn decode_index(body: &[u8], ranking: bool) -> Option<Vec<Arc<FileFacts>>> {
     // Decode the sequence count separately, before allocating the table.
     let (count, mut table) = postcard::take_from_bytes::<usize>(body).ok()?;
     if count > 100_000 || count > table.len() / 32 {
@@ -192,7 +196,7 @@ fn decode_index(body: &[u8]) -> Option<Vec<Arc<FileFacts>>> {
     }
     let files: Vec<Arc<FileFacts>> = parts
         .into_par_iter()
-        .map(|blob| crate::facts::decode(blob).map(Arc::new))
+        .map(|blob| crate::facts::decode(blob, ranking).map(Arc::new))
         .collect::<Option<_>>()?;
     files
         .windows(2)
@@ -537,7 +541,7 @@ mod tests {
         header.extend(hash_of(&body));
         header.extend(body);
         std::fs::write(path, header)?;
-        assert!(read_index(&index_file(dir.path())).is_none());
+        assert!(read_index(&index_file(dir.path()), false).is_none());
         Ok(())
     }
 

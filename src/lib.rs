@@ -25,6 +25,7 @@ mod query;
 mod session;
 mod store;
 mod surface;
+mod tables;
 mod walk;
 
 use anyhow::{Context, Result, bail};
@@ -92,11 +93,17 @@ impl Engine {
 
     /// Brings the index up to date with the files. Every query does this first.
     pub fn refresh(&mut self) -> Result<RefreshStats> {
+        self.refresh_for(false)
+    }
+
+    fn refresh_for(&mut self, ranking: bool) -> Result<RefreshStats> {
         let initial = self.load_on_refresh;
         let loaded;
         let previous = if initial {
-            let (files, listing) =
-                rayon::join(|| store::load(&self.root), || walk::list(&self.root));
+            let (files, listing) = rayon::join(
+                || store::load_for(&self.root, ranking),
+                || walk::list(&self.root),
+            );
             self.listing = listing?;
             loaded = files;
             &loaded
@@ -129,7 +136,7 @@ impl Engine {
 
     /// The most important files and symbols, or an outline of one file.
     pub fn map(&mut self, path: Option<&str>, limit: usize) -> Result<String> {
-        self.settled(|engine| map::map(engine, path, limit))
+        self.settled_for(path.is_none(), |engine| map::map(engine, path, limit))
     }
 
     /// Where symbols are and what uses them. Names may be separated by spaces
@@ -179,8 +186,16 @@ impl Engine {
 
     /// Answers from one state of the files, starting over if they change.
     fn settled<T>(&mut self, answer: impl Fn(&Engine) -> Result<T>) -> Result<T> {
+        self.settled_for(false, answer)
+    }
+
+    fn settled_for<T>(
+        &mut self,
+        ranking: bool,
+        answer: impl Fn(&Engine) -> Result<T>,
+    ) -> Result<T> {
         for _ in 0..3 {
-            self.refresh()?;
+            self.refresh_for(ranking)?;
             self.changed = AtomicBool::new(false);
             let result = answer(self);
             if !self.changed.load(Ordering::Relaxed) {
@@ -222,6 +237,28 @@ impl Engine {
         match tool {
             "map" => self.map(text("path"), budget(MAP_LIMIT)),
             "find" => {
+                if is_set("nav") || text("lines").is_some() {
+                    if is_set("pack")
+                        || is_set("guesses")
+                        || text("session").is_some()
+                        || (is_set("body") && text("lines").is_some())
+                    {
+                        bail!("nav excludes pack, guesses and session. Choose body or lines");
+                    }
+                    let names = text("name")
+                        .unwrap_or("")
+                        .split(|c: char| c.is_whitespace() || c == ',')
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>();
+                    return nav::find(
+                        &self.root,
+                        &names,
+                        is_set("body"),
+                        text("lines"),
+                        budget(800),
+                    );
+                }
                 if let Some(session) = text("session") {
                     if is_set("pack") || is_set("body") || is_set("guesses") {
                         bail!("session cannot be combined with pack, body or guesses");

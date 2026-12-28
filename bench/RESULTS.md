@@ -2,6 +2,67 @@
 
 Measured on 27–28 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Full graph and MCP
+
+On 28 December 2026 we compared 9ee3620 with the selective table build on the CPython and VS Code revisions below. The full graph still reads the index and temporarily decodes and validates all files. It keeps nontrivial type and reference tables packed until needed, with a shared copy of each expanded table. An initial project-wide map keeps the decoded references because ranking counts all of them. New parses start expanded. Cold builds, broad searches and long sessions touching many files can use more memory.
+
+### Coding tasks
+
+[12 Astra 6.3 medium sessions](agent/coding.csv) used fresh disposable checkouts and prebuilt indexes. On CPython the task added strict field handling to CSV readers and writers, documented it and tested lazy headers, multiline input, missing and extra keys and iterators. On VS Code the task added directional range bounds across four synchronous array search helpers and an asynchronous search, including overloads, concurrency and result ordering.
+
+Each round ran one session per project and tool. All arms could use shell searches. The first mapout hint recommended compact navigation and the second required a full graph lookup. The controls ran again in round two. The first round used the development build before a change to global ranking and MCP help text. Both first-round mapout agents used the navigation path, which was unchanged. We checked the commands in the event logs. Each project ran the three arms concurrently. Times include model and shell work, excluding setup.
+
+| Round | Tool | Total tokens | Uncached input + output | Calls | Mean seconds | Passed |
+|---|---|---:|---:|---:|---:|---:|
+| Navigation | mapout | 311,656 | 32,936 | 17 | 106.04 | 2/2 |
+| Navigation | CodeGraph | 398,563 | 34,511 | 21 | 109.86 | 2/2 |
+| Navigation | grep / rg | 304,963 | 31,801 | 17 | 102.88 | 2/2 |
+| Full graph | mapout | 256,814 | 31,130 | 14 | 99.59 | 2/2 |
+| Full graph | CodeGraph | 321,352 | 34,162 | 17 | 104.98 | 2/2 |
+| Full graph | grep / rg | 276,290 | 31,564 | 15 | 95.58 | 2/2 |
+
+The full graph round used 7.0% fewer total tokens than grep and 20.1% fewer than CodeGraph. Grep was faster on average in both rounds and used the fewest tokens in round one. Combining rounds gives 568,470 for mapout, 581,253 for grep and 719,915 for CodeGraph. Excluding cached input gives 64,066, 63,365 and 68,673 respectively. These are measured CLI token counts, not a price estimate. Both controls also improved in round two. Two tasks cannot establish a general winner or attribute savings to selective loading.
+
+Every edit modified the existing tests and passed git diff --check and our focused behavior checks. The unmodified projects failed those checks. We did not run full upstream suites or grade TypeScript type narrowing with a full type check. These tests measure the resulting edits. Separately, all 182 full-reference JSON queries on LevelDB, Hono and Django matched the previous release byte for byte.
+
+### Resource probes
+
+[Five alternating measurements](agent/graph-memory.csv) followed one warm-up per probe after other benchmark work finished. The earlier run overlapped tests and fixture preparation, so we reran the entire matrix in isolation. Each cell shows median peak resident MiB and elapsed milliseconds for the direct process. These numbers exclude the model, agent, editors and other processes. We used DictReader and findAsync. Paired old and new commands had identical output. CodeGraph received the filename. Grep searched tracked language files. Those lookups have different output and perform less work than full reference resolution.
+
+| Probe | CPython before → after (MiB / ms) | VS Code before → after (MiB / ms) |
+|---|---|---|
+| References JSON | 173.2 / 44.5 → 130.9 / 43.5 | 798.2 / 210.7 → 563.9 / 186.8 |
+| Impact | 172.9 / 44.7 → 130.5 / 43.6 | 797.3 / 213.9 → 563.5 / 199.0 |
+| Packed source | 197.3 / 241.0 → 154.0 / 239.9 | 821.3 / 353.9 → 585.1 / 330.6 |
+| Project ranking | 210.7 / 81.1 → 189.1 / 77.7 | 872.6 / 457.8 → 735.2 / 436.3 |
+| Mixed MCP | 201.3 / 630.2 → 159.1 / 626.0 | 832.5 / 774.9 → 597.2 / 753.8 |
+| MCP definitions only | 19.7 / 119.0 | 59.8 / 572.8 |
+| CLI definitions only | 18.0 / 23.1 → 17.9 / 23.7 | 55.9 / 109.9 → 55.9 / 108.6 |
+| CodeGraph node | 75.2 / 74.9 | 74.7 / 76.6 |
+| git grep | 9.0 / 25.0 | 28.1 / 156.4 |
+
+Each mixed MCP process answered find, packed find and impact twice. The definition-only MCP process answered six nav calls. In a separate [30-request sample](agent/graph-resident.csv), resident RAM after the final response fell from 202.2 to 160.7 MiB on CPython and from 832.8 to 598.1 MiB on VS Code. This repeats the same symbols. The server retains expanded tables for other queries and memory can grow as the working set expands.
+
+### Reproduce the coding comparison
+
+Use the pinned clones in [Reproduction](#reproduction) below with OLD built from 9ee3620 and NEW built from this revision. Run agent/graph_memory.py with the same arguments as agent/large.py and agent/graph_resident.py without --codegraph. The latter samples child RSS with ps on macOS.
+
+For each coding round use a fresh external ROOT containing disposable cpython-mapout, cpython-grep, cpython-codegraph and corresponding vscode-* checkouts. Prebuild both mapout indexes with map and find --nav, and CodeGraph with init -y --local-only. Use Python 3.13, Node 26, tsc 6 and a signed-in Codex CLI. The following command edits those copies and consumes ChatGPT allowance. Repeat with --full-graph and fresh ROOT and LOGS paths for round two. Keep raw agent logs private.
+
+```sh
+python3 bench/agent/coding.py --root "$ROOT" --mapout "$NEW" --codegraph "$CG" --out "$LOGS" --use-chatgpt-allowance
+```
+
+Set BENCH to the absolute path of bench/agent and OUT to an empty temporary directory. Run the checks in each corresponding candidate checkout and verify that the original versions fail. Review git diff --check, changed files and tool use in the logs.
+
+```sh
+# CPython
+python3.13 -B "$BENCH/strict_csv.py"
+# VS Code
+tsc --ignoreConfig --noCheck --target es2022 --module commonjs --outDir "$OUT" src/vs/base/common/arrays.ts
+node "$BENCH/array_ranges.cjs" "$OUT/base/common"
+```
+
 ## Selective definition navigation
 
 We repeated the two navigation tasks below and added two cross-file traces. CPython's url2pathname calls urlsplit after stripping leading controls. VS Code's exported joinPath delegates through a wrapper to URI.joinPath, where non-file URIs use POSIX joining even on Windows. The new questions required eight correct fields each, covering implementation paths, call sites, tests and behavior. Rounds 1–2 use the original tasks and rounds 3–4 use the new ones.

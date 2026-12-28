@@ -454,12 +454,10 @@ pub struct FileFacts {
     /// Declared package, for languages where it matters.
     pub package: String,
     pub strings: Strings,
-    #[serde(deserialize_with = "bounded::vec")]
-    pub tys: Vec<Ty>,
+    pub tys: crate::tables::Table<Ty>,
     #[serde(deserialize_with = "bounded::vec")]
     pub defs: Vec<Def>,
-    #[serde(deserialize_with = "bounded::vec")]
-    pub refs: Vec<Ref>,
+    pub refs: crate::tables::Table<Ref>,
     #[serde(deserialize_with = "bounded::vec")]
     pub imports: Vec<Import>,
     /// Types and the interfaces they are declared to have somewhere else, as
@@ -652,14 +650,25 @@ impl FileFacts {
 }
 
 /// Decodes one file's facts with bounded sequence expansion and validates it.
-pub(crate) fn decode(blob: &[u8]) -> Option<FileFacts> {
-    let (facts, rest) = bounded::with_budget(blob.len(), || {
+pub(crate) fn decode(blob: &[u8], ranking: bool) -> Option<FileFacts> {
+    let (mut facts, rest) = bounded::with_budget(blob.len(), || {
         postcard::take_from_bytes::<FileFacts>(blob).ok()
     })?;
-    (rest.is_empty() && facts.valid()).then_some(facts)
+    if !rest.is_empty() || !facts.valid() {
+        return None;
+    }
+    facts.tys.defer();
+    // Global ranking counts every reference. Keep the validated vector for it.
+    if ranking {
+        facts.refs.keep_decoded();
+    } else {
+        facts.refs.defer();
+    }
+
+    Some(facts)
 }
 
-mod bounded {
+pub(crate) mod bounded {
     use serde::de::{self, Deserialize, Deserializer, SeqAccess, Visitor};
     use std::cell::Cell;
     use std::marker::PhantomData;

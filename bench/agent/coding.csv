@@ -1,0 +1,13 @@
+round,project,arm,seconds,tokens,cached_input,calls
+navigation,cpython,mapout,101.99,178172,162234,10
+navigation,cpython,grep,96.18,181060,164912,10
+navigation,cpython,codegraph,103.92,204842,188010,11
+navigation,vscode,mapout,110.09,133484,116486,7
+navigation,vscode,grep,109.57,123903,108250,7
+navigation,vscode,codegraph,115.79,193721,176042,10
+graph,cpython,mapout,92.45,145322,130453,8
+graph,cpython,grep,85.43,148532,132717,8
+graph,cpython,codegraph,95.61,178309,161391,9
+graph,vscode,mapout,106.72,111492,95231,6
+graph,vscode,grep,105.72,127758,112009,7
+graph,vscode,codegraph,114.35,143043,125799,8

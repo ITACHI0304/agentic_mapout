@@ -228,3 +228,40 @@ fn forwarding_and_envelopes() {
     assert_eq!(res[0]["error"]["code"], -32700);
     assert!(res[1]["result"].is_object());
 }
+
+#[test]
+fn nav_then_graph_in_one_server() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("example.py");
+    std::fs::write(
+        &path,
+        "def origin():\n    return 11\ndef next_one(): return origin()\n",
+    )?;
+    let mut server = mapout::Engine::for_command(tmp.path())?;
+    let query = json!({"name":"origin", "lines":"return"});
+    let text = server.call("find", query.as_object().unwrap())?;
+    assert!(text.contains("2     return 11"));
+    assert!(server.files().is_empty());
+    assert!(!tmp.path().join(".mapout/index.bin").exists());
+    let full = json!({"name":"origin"});
+    let text = server.call("find", full.as_object().unwrap())?;
+    assert!(text.contains("next_one"), "{text}");
+    std::fs::write(&path, "def origin():\n    return 19\n")?;
+    assert!(
+        server
+            .call("find", query.as_object().unwrap())?
+            .contains("return 19")
+    );
+    assert!(
+        !server
+            .call("find", full.as_object().unwrap())?
+            .contains("next_one")
+    );
+    for bad in [
+        json!({"name":"origin","nav":true,"pack":true}),
+        json!({"name":"origin","lines":"x","body":true}),
+    ] {
+        assert!(server.call("find", bad.as_object().unwrap()).is_err());
+    }
+    Ok(())
+}
