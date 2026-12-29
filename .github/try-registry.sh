@@ -11,12 +11,14 @@ cleanup() {
 }
 trap cleanup EXIT
 export npm_config_cache="$work/npm-cache"
-touch "$work/stub"
-echo 'stub' > "$work/stub"
+# Exercise extraction above Node's previous 64 MiB stdout limit.
+node -e 'require("node:fs").writeFileSync(process.argv[1], Buffer.alloc(65 * 1024 * 1024))' "$work/stub"
 host=$(node -p 'process.platform+"-"+process.arch')
 for pair in darwin-arm64:aarch64-apple-darwin darwin-x64:x86_64-apple-darwin linux-arm64:aarch64-unknown-linux-musl linux-x64:x86_64-unknown-linux-musl win32-x64:x86_64-pc-windows-msvc; do
     platform=${pair%:*}
-    binary="$work/stub"
+    binary="$work/small"
+    echo stub > "$binary"
+    if [ "$platform" = win32-x64 ]; then binary="$work/stub"; fi
     if [ "$platform" = "$host" ]; then binary=target/debug/mapout; fi
     node npm/pack.mjs "$binary" "$work" "${pair#*:}"
     file="$work/mapout-$platform.tgz"
@@ -26,6 +28,7 @@ stage=$(node npm/registry.mjs fixture "$work")
 echo 'invalid' > "$file.sha256"
 if node npm/registry.mjs fixture "$work" >"$work/error" 2>&1; then exit 1; fi
 grep 'Checksum mismatch' "$work/error"
+cmp "$work/stub" "$stage/native/win32-x64/mapout.exe"
 cd "$stage"
 npm pack --offline --ignore-scripts --silent --pack-destination "$work"
 mkdir "$work/sample project"

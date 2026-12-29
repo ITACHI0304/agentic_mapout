@@ -1,7 +1,7 @@
 // Stage a public package from one trusted GitHub release. Never publish here.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -18,26 +18,35 @@ function readAsset(platform) {
   if (createHash('sha256').update(readFileSync(path)).digest('hex') !== expected) {
     throw Error('Checksum mismatch for ' + platform)
   }
-  const extract = member => execFileSync('tar', ['-xOzf', path, 'package/' + member],
-    { maxBuffer: 64 * 1024 * 1024 })
-  const metadata = JSON.parse(extract('package.json'))
+  const metadata = JSON.parse(execFileSync('tar', ['-xOzf', path, 'package/package.json']))
   if (metadata.name !== '@itachi0304/mapout' || metadata.version !== version ||
       metadata.os?.[0] + '-' + metadata.cpu?.[0] !== platform) {
     throw Error('Wrong package, platform or version for ' + platform)
   }
   const name = platform.startsWith('win32') ? 'mapout.exe' : 'mapout'
-  const bytes = extract('native/' + name)
-  if (!bytes.length) throw Error('Missing binary for ' + platform)
-  return { platform, name, bytes }
+  return { platform, name, path }
 }
 const binaries = platforms.map(readAsset)
 const target = join(root, 'target')
 mkdirSync(target, { recursive: true })
 const dir = mkdtempSync(join(target, 'registry-'))
-for (const { platform, name, bytes } of binaries) {
-  const dest = join(dir, 'native', platform)
-  mkdirSync(dest, { recursive: true })
-  writeFileSync(join(dest, name), bytes, { mode: 0o755 })
+try {
+  for (const { platform, name, path } of binaries) {
+    const dest = join(dir, 'native', platform)
+    mkdirSync(dest, { recursive: true })
+    // Stream only this member into a new regular file, regardless of its size.
+    const fd = openSync(join(dest, name), 'wx', 0o755)
+    try {
+      execFileSync('tar', ['-xOzf', path, 'package/native/' + name],
+        { stdio: ['ignore', fd, 'inherit'] })
+      if (!fstatSync(fd).size) throw Error('Missing binary for ' + platform)
+    } finally {
+      closeSync(fd)
+    }
+  }
+} catch (error) {
+  rmSync(dir, { recursive: true, force: true })
+  throw error
 }
 copyFileSync(join(root, 'LICENSE'), join(dir, 'LICENSE'))
 copyFileSync(join(root, 'npm/mapout.cjs'), join(dir, 'mapout.cjs'))
