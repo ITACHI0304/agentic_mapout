@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 // No network or install hooks. Only explicit setup changes the project.
 const { spawnSync } = require('node:child_process')
-const { constants, copyFileSync, lstatSync, mkdirSync, readFileSync } = require('node:fs')
+const { chmodSync, constants, existsSync, copyFileSync, lstatSync, mkdirSync, readFileSync } = require('node:fs')
 const { homedir } = require('node:os')
 const { join, parse } = require('node:path')
 const name = process.platform === 'win32' ? 'mapout.exe' : 'mapout'
-const bundled = join(__dirname, 'native', name)
+function binary() {
+  const single = join(__dirname, 'native', name)
+  if (existsSync(single)) return single
+  const arch = process.platform === 'win32' && process.arch === 'arm64' ? 'x64' : process.arch
+  const platform = process.platform + '-' + arch
+  const path = join(__dirname, 'native', platform, name)
+  if (!existsSync(path)) throw Error('No bundled Mapout for ' + platform)
+  return path
+}
 
-function install(root) {
+function install(root, bundled) {
   if (root === parse(root).root || root === homedir()) {
     throw Error('Run setup inside a project')
   }
@@ -23,6 +31,7 @@ function install(root) {
   const target = join(dir, name)
   try {
     copyFileSync(bundled, target, constants.COPYFILE_EXCL)
+    if (process.platform !== 'win32') chmodSync(target, 0o755)
   } catch (err) {
     if (err.code !== 'EEXIST') throw err
     const stat = lstatSync(target)
@@ -34,11 +43,11 @@ function install(root) {
   return target
 }
 
-function main(args) {
+function main(args, bundled = binary()) {
   let exe = bundled
   if (args[0] === 'setup') {
     if (args.length !== 1) throw Error('Run mapout setup without arguments in the project root')
-    exe = install(process.cwd())
+    exe = install(process.cwd(), bundled)
     args = ['init']
   }
   const env = { ...process.env }
@@ -53,9 +62,12 @@ function main(args) {
   return child.status ?? 1
 }
 
-try {
-  process.exitCode = main(process.argv.slice(2))
-} catch (error) {
-  console.error('mapout:', error.message)
-  process.exitCode = 1
+module.exports = main
+if (require.main === module) {
+  try {
+    process.exitCode = main(process.argv.slice(2))
+  } catch (error) {
+    console.error('mapout:', error.message)
+    process.exitCode = 1
+  }
 }

@@ -18,13 +18,21 @@ It is one program with no background process, no account and no network use. It 
 
 ## One-time setup
 
-The preview ships as a platform-specific npm archive. There is no public registry package yet. Once you have the archive, run **one command from the root of a trusted project** with Node 18+ and npm. This example uses the Apple silicon archive in the parent directory.
+**From a local checkout**, run this single command in the root of the trusted project you want to map. It assumes the Mapout checkout is a sibling directory and requires Node 18+ and Rust 1.90+ with Cargo.
+
+```sh
+node ../agentic_mapout/npm/setup.mjs
+```
+
+**With a prebuilt archive**, you only need Node 18+ and npm. Run this instead, replacing the example path with your matching archive.
 
 ```sh
 npx --offline -y ../mapout-darwin-arm64.tgz setup
 ```
 
-Use the matching archive for macOS (`darwin-arm64` or `darwin-x64`), Linux (`linux-arm64` or `linux-x64`) or Windows (`win32-x64`). Setup copies the native program to `.mapout/bin/` and runs `init`. It leaves the application's package manifest alone and refuses to overwrite a different executable. No npm account, registry download or background installer is required. The installed binary works independently of Node and npm's cache.
+Archives support macOS (`darwin-arm64`, `darwin-x64`), Linux (`linux-arm64`, `linux-x64`) and Windows (`win32-x64`). The public registry package has not been published. [Maintainer instructions for npm](npm/PUBLISH.md)
+
+Both options install the native program in `.mapout/bin/` and configure your agents automatically. They leave the application’s package manifest alone and refuse to overwrite a different executable. The installed program runs independently of Node. To upgrade, close active Mapout servers, move your previous executable aside and repeat setup.
 
 Reopen your agent and approve project trust or the MCP server if prompted. You can now ask it to **map the project, show where a method is called and identify tests affected by a change**. The agent starts mapout on demand. Indexing happens on the first query. The commands below are optional examples.
 
@@ -107,8 +115,8 @@ Useful options:
   - Rust includes nearby implementation blocks within 140 lines of the declaration. A tuple wrapper can include its backing type. Cargo hints show dependency names, test discovery settings and test module locations.
   - For bare JavaScript and TypeScript names, functions under `src/` take priority over methods and copies outside `src/`. Use `path:line` to request an alternative.
   - Go and Java packs can include nearby documentation and same-file declarations mentioned in the selected code. These are name matches, so check scope before editing. Requested definitions get the budget first.
-  - Go shows the numeric version from the nearest indexed `go.mod` when available. It includes grouped imports and favors source functions over same-name matches in fixtures, generated directories and vendored code. Use `path:line` for an alternative.
-  - When a Java class and specific methods are requested by name together, a large class may appear as a location so the methods fit.
+  - Go keeps longer documentation blocks intact when space allows and shows the numeric version from the nearest indexed `go.mod` when available. It includes grouped imports and favors source functions over same-name matches in fixtures, generated directories and vendored code. Use `path:line` for an alternative.
+  - When a Java class and specific methods are requested by name together, a large class may appear as a location so the methods fit. Short lists of other method names can help you spot existing helpers.
   - Test hints include Go `_test.go`, Java `TestFoo.java` and `FooTest.java`, and C `test_foo.c` and `foo_test.c`.
   - Matching C++ forward declarations are folded when a body is available.
 - `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
@@ -172,7 +180,17 @@ Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find 
 
 ## Results
 
-**Go and Java follow-up.** On the Go diff and Lucene bit operations tasks, Mapout used **14.6% fewer total tokens than grep and 21.4% fewer than CodeGraph** across three fresh Astra 6.3 medium rounds. All 18 edits passed the focused checks. The revised pack reduced Mapout’s average calls from 4.25 to 3.33 compared with two earlier validation rounds.
+**Latest Go and Java speed tests.** In three fresh Astra 6.3 medium rounds on Go diff and Lucene BitUtil, Mapout used **11.9% fewer total tokens than grep and 12.6% fewer than CodeGraph**. All 18 edits passed the focused checks. The mean times were close, and CodeGraph was fastest on Java.
+
+| Tool | Total tokens | Without cached input | Calls | Mean elapsed |
+|---|---:|---:|---:|---:|
+| Mapout | 367,435 | 54,310 | 22 | 63.06 s |
+| Grep and rg | 417,015 | 61,525 | 24 | 65.42 s |
+| CodeGraph | 420,214 | 61,608 | 24 | 63.96 s |
+
+Median warm lookups fell from 80.6 to 77.8 ms on Go and 48.3 to 44.5 ms on Lucene. We rebuilt indexes inside each Mapout checkout before timing. The earlier setup could trigger a rebuild during a session, so the agent times across studies are not directly comparable. Mapout used more total tokens than in the earlier study. [Both fresh sets, raw measurements and limitations](bench/RESULTS.md#go-and-java-speed-tests)
+
+**Earlier Go and Java follow-up.** On the Go diff and Lucene bit operations tasks, Mapout used **14.6% fewer total tokens than grep and 21.4% fewer than CodeGraph** across three fresh Astra 6.3 medium rounds. All 18 edits passed the focused checks. The revised pack reduced Mapout’s average calls from 4.25 to 3.33 compared with two earlier validation rounds.
 
 | After · 6 sessions per tool | Total tokens | Without cached input | Calls | Mean elapsed |
 |---|---:|---:|---:|---:|

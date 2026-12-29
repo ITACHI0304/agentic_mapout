@@ -46,15 +46,35 @@
         & (Join-Path $env:SystemRoot 'System32\tar.exe') -xzf $file -C $work mapout.exe
         if ($LASTEXITCODE -ne 0) { throw 'mapout: cannot unpack the download' }
 
+        $unpacked = Join-Path $work 'mapout.exe'
+        $item = Get-Item -LiteralPath $unpacked -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'mapout: invalid executable in archive'
+        }
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
         if (-not (Test-Path -LiteralPath $ignore)) { [IO.File]::WriteAllText($ignore, "*`n") }
         # Windows does not replace a running program, but lets it be renamed.
+        $old = $null
         if (Test-Path -LiteralPath $program) {
-            $old = "$program.old"
-            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force }
+            if (Test-Path -LiteralPath $program -PathType Container) {
+                throw 'mapout: the executable path is a directory'
+            }
+            $old = "$program.$([Guid]::NewGuid()).old"
             Move-Item -LiteralPath $program -Destination $old
         }
-        Move-Item -LiteralPath (Join-Path $work 'mapout.exe') -Destination $program
+        try {
+            Move-Item -LiteralPath $unpacked -Destination $program
+        }
+        catch {
+            if ($old -and -not (Test-Path -LiteralPath $program)) {
+                Move-Item -LiteralPath $old -Destination $program
+            }
+            throw
+        }
+        if ($old) {
+            try { Remove-Item -LiteralPath $old -Force }
+            catch { Write-Warning "Close running servers before removing $old" }
+        }
         Write-Host "Installed $program"
     }
     finally {

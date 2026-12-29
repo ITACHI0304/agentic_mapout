@@ -35,6 +35,10 @@ sleep 2
 export MAPOUT_BASE_URL=http://127.0.0.1:8731
 cd "$work/a project"
 echo "def hello(): pass" >a.py
+if [ -n "$exe" ]; then
+    mkdir -p .mapout/bin
+    echo unrelated > .mapout/bin/mapout.exe.old
+fi
 # Twice, because replacing an installed program is a case of its own.
 for _ in 1 2; do
     if [ -n "$exe" ]; then
@@ -45,3 +49,6 @@ for _ in 1 2; do
 done
 .mapout/bin/mapout$exe find hello | grep "def hello()"
 test -f .mcp.json
+if [ -n "$exe" ]; then
+    grep -Fx unrelated .mapout/bin/mapout.exe.old
+fi

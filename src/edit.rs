@@ -160,6 +160,8 @@ pub(crate) fn find_edit(
     };
     let mut left = merged.len();
     let mut partial = false;
+    // Adjacent methods share one validated, redacted source snapshot.
+    let mut last_source = None;
     for span in merged.iter().take(BLOCKS) {
         let id = span.id;
         let file = g.file(id.file);
@@ -177,16 +179,20 @@ pub(crate) fn find_edit(
             break;
         }
         left -= 1;
-        let Some(text) = engine.current(id.file) else {
-            partial = true;
-            page.note("source unavailable".into());
-            break;
-        };
-        let block = emit(&lines_of(
-            &crate::secrets::redact(&text),
-            span.first,
-            span.last,
-        ));
+        if !matches!(&last_source, Some((file, _)) if *file == id.file) {
+            let Some(text) = engine.current(id.file) else {
+                partial = true;
+                page.note("source unavailable".into());
+                break;
+            };
+            let safe = match crate::secrets::redact(&text) {
+                std::borrow::Cow::Borrowed(_) => text,
+                std::borrow::Cow::Owned(redacted) => redacted,
+            };
+            last_source = Some((id.file, safe));
+        }
+        let (_, text) = last_source.as_ref().expect("source loaded above");
+        let block = emit(&lines_of(text, span.first, span.last));
         if !page.line(&block) {
             // Never cut a line mid-token. Redact the entire block before taking a prefix.
             let mut missing = block.lines().count();
@@ -201,6 +207,7 @@ pub(crate) fn find_edit(
             break;
         }
     }
+    drop(last_source);
     if left > 0 {
         page.note(format!("{} omitted", count(left, "source block")));
     }
@@ -470,6 +477,7 @@ fn local_context(engine: &Engine, file: u32, text: &str, spans: &[Span], page: &
     let covered = |n| local.iter().any(|s| (s.first..=s.last).contains(&n));
     let mut words = FxHashSet::default();
     let mut hints = Vec::new();
+    let mut contract = None;
     for span in &local {
         let start = span.first.saturating_sub(1) as usize;
         let Some(body) = lines.get(start..span.last as usize) else {
@@ -496,6 +504,20 @@ fn local_context(engine: &Engine, file: u32, text: &str, spans: &[Span], page: &
                 if !lines[i].trim_start().starts_with('*') {
                     break;
                 }
+            }
+        }
+        // Keep a single longer Go contract intact when room remains for
+        // helpers, imports and alternate locations. Otherwise sample it.
+        if f.lang == Lang::Go
+            && local.len() == 1
+            && (8..=32).contains(&(start - first))
+            && !((first + 1)..=start).any(|n| covered(n as u32))
+        {
+            let doc = lines[first..start].join("\n");
+            let cost = crate::render::cost(&doc);
+            if cost <= 1800 && cost + 1450 <= page.room() {
+                contract = Some(format!("{}-{} {doc}", first + 1, start));
+                continue;
             }
         }
         for (i, line) in lines[first..start].iter().enumerate() {
@@ -528,12 +550,42 @@ fn local_context(engine: &Engine, file: u32, text: &str, spans: &[Span], page: &
             hints.push(format!("{} {}", d.start_line, block.join("\n")));
         }
     }
+    let mut budget = 1700;
+    if let Some(doc) = contract {
+        budget += crate::render::cost(&doc);
+        hints.insert(0, doc);
+    }
     page.list(
         &format!("local context {}:", shown(&f.path)),
         &hints,
         "\n",
-        1700,
+        budget,
     );
+    if f.lang == Lang::Java && page.room() > 100 {
+        let mut names = FxHashSet::default();
+        let methods: Vec<_> = f
+            .defs
+            .iter()
+            .filter(|d| {
+                d.kind == crate::facts::Kind::Method
+                    && !covered(d.line)
+                    && local
+                        .iter()
+                        .any(|s| g.def(s.id).parent == d.parent && d.parent.is_some())
+                    && names.insert(d.name)
+            })
+            .take(17)
+            .map(|d| format!("{}:{}", f.str(d.name), d.line))
+            .collect();
+        if !methods.is_empty() && methods.len() <= 16 {
+            page.list(
+                &format!("other method names {}:", shown(&f.path)),
+                &methods,
+                ", ",
+                420,
+            );
+        }
+    }
 }
 
 /// File-name matches are navigation hints, not verified call edges.

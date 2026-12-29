@@ -2,6 +2,32 @@
 
 Measured on 27–29 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Go and Java speed tests
+
+On 29 December 2026 we ran two sets of three rounds with Astra 6.3 medium. Each round launched new Mapout, grep and CodeGraph 1.6.7 sessions on separate checkouts for each of the two [pinned tasks](agent/multilang.py). All 36 edits passed the [independent checks](agent/checks/), including Go compatibility against the original implementation and randomized Java lane operations. This checks the specified behaviors on two tasks, not full upstream suites.
+
+A copied Mapout index has a different file identity. It can be rejected at first use, which protects against a substituted cache. Earlier trials copied prebuilt checkouts and may have timed a rebuild. Here we ran `mapout map --limit 50` in each final Mapout working directory before launching agents and checked the CodeGraph indexes with `codegraph status`. We excluded setup and independent grading from agent wall time. The two tasks ran concurrently and all arms retained shell access. Network and agent variation limit conclusions about small timing differences.
+
+| Build and tool · six sessions each | Total tokens | Without cached input | Calls | Mean elapsed |
+|---|---:|---:|---:|---:|
+| First · Mapout | 354,245 | 55,624 | 21 | 62.18 s |
+| First · grep and rg | 466,715 | 62,632 | 27 | 65.94 s |
+| First · CodeGraph | 387,544 | 67,443 | 20 | 61.93 s |
+| Final · Mapout | 367,435 | 54,310 | 22 | 63.06 s |
+| Final · grep and rg | 417,015 | 61,525 | 24 | 65.42 s |
+| Final · CodeGraph | 420,214 | 61,608 | 24 | 63.96 s |
+
+In the [first set](agent/speed-initial.csv), file discovery used per-worker batches and filtered unrelated filenames before constructing relative paths. Java still prompted callers to search for helper methods. The [final set](agent/speed-final.csv) also reused redacted text across adjacent definitions, included short lists of other Java method names and preserved longer Go documentation when space allowed. Versus the first set, Java calls fell from 11 to 10, Go calls rose from 10 to 12 and total Mapout tokens rose 3.7%. A Go validation retry involved the local compiler version. The final build used fewer tokens than both controls in aggregate, but the margin varied by round.
+
+| Final task · three sessions each | Mapout tokens / mean s | Grep tokens / mean s | CodeGraph tokens / mean s |
+|---|---:|---:|---:|
+| Go diff | 203,232 / 63.12 | 226,080 / 68.10 | 226,111 / 65.71 |
+| Lucene BitUtil | 164,203 / 62.99 | 190,935 / 62.74 | 194,103 / 62.21 |
+
+[First CLI probes](agent/speed-initial-native.csv) and [final CLI probes](agent/speed-final-native.csv) each compared against 4851893. After a warm-up, we alternated five repetitions per build and checked the expected source anchor and identical output within each build. For the final comparison, median time went from 80.6 to 77.8 ms on Go and 48.3 to 44.5 ms on Lucene. Median peak RSS went from 147.1 to 147.4 MiB and 75.0 to 74.9 MiB respectively. Output grew from 4,898 to 6,117 bytes on Go and 3,724 to 3,910 on Lucene. Agent completion includes reasoning and tests, so these millisecond differences cannot explain differences of several seconds.
+
+To repeat, follow the [four-language setup](#reproduce-the-four-language-comparison) with just the `lucene go` pair. Prepare indexes in place after copying, use fresh directories for each set and grade each with `python3.13 bench/agent/grade_multilang.py "$ROOT" --projects go lucene --rounds 3`. Run the native probe with `--projects go lucene` and a release build of 4851893 as the before binary.
+
 ## Go and Java follow-up
 
 On 29 December 2026, two validation rounds and three post-change rounds used 30 fresh Astra 6.3 medium sessions. Each round ran Go and Lucene concurrently with separate clean checkouts for Mapout, grep and CodeGraph 1.6.7. No sessions or control results were reused. Every edit passed independent focused checks. The Go grader also compared both default entry points against the pinned original on 1,000 deterministic input pairs per edit, including equal inputs and missing final newlines. Java checks cover 500 seeded cases per width from 0 through 32 and invalid widths. These are two tasks, not full upstream test suites.

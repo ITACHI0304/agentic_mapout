@@ -89,8 +89,10 @@ pub fn is_container_file(name: &str) -> bool {
 /// cannot be written as text.
 fn relative(root: &Path, file: &Path) -> Option<String> {
     let rel = file.strip_prefix(root).ok()?;
-    let parts: Option<Vec<&str>> = rel.iter().map(|p| p.to_str()).collect();
-    Some(parts?.join("/"))
+    #[cfg(unix)]
+    return Some(rel.to_str()?.to_owned());
+    #[cfg(not(unix))]
+    Some(rel.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
 type Rules = Arc<[Arc<Gitignore>]>;
@@ -211,6 +213,20 @@ fn rules_for(
 
 pub fn list(root: &Path) -> Result<Listing> {
     std::fs::read_dir(root).with_context(|| format!("cannot read {}", root.display()))?;
+    // Keep file discovery local to each worker. Only merge once on exit.
+    struct Batch<'a> {
+        listing: Listing,
+        output: &'a Mutex<Listing>,
+    }
+    impl Drop for Batch<'_> {
+        fn drop(&mut self) {
+            let mut out = self.output.lock().unwrap_or_else(|e| e.into_inner());
+            out.files.append(&mut self.listing.files);
+            out.dirs.append(&mut self.listing.dirs);
+            out.env_files.append(&mut self.listing.env_files);
+            out.containers.append(&mut self.listing.containers);
+        }
+    }
     let found = Mutex::new(Listing {
         root: root.to_path_buf(),
         ..Listing::default()
@@ -242,9 +258,13 @@ pub fn list(root: &Path) -> Result<Listing> {
         })
         .build_parallel()
         .run(|| {
-            Box::new(|entry| {
+            let mut batch = Batch {
+                listing: Listing::default(),
+                output: &found,
+            };
+            Box::new(move |entry| {
                 if let Ok(entry) = entry {
-                    visit(root, &entry, &found);
+                    visit(root, &entry, &mut batch.listing);
                 }
                 WalkState::Continue
             })
@@ -257,47 +277,51 @@ pub fn list(root: &Path) -> Result<Listing> {
     Ok(listing)
 }
 
-fn visit(root: &Path, entry: &DirEntry, found: &Mutex<Listing>) {
-    let push = |add: &dyn Fn(&mut Listing)| match found.lock() {
-        Ok(mut listing) => add(&mut listing),
-        Err(poisoned) => add(&mut poisoned.into_inner()),
-    };
+fn visit(root: &Path, entry: &DirEntry, found: &mut Listing) {
     let Some(kind) = entry.file_type() else {
         return;
     };
     if kind.is_dir() {
-        return push(&|l| l.dirs.push(entry.path().to_path_buf()));
+        found.dirs.push(entry.path().to_path_buf());
+        return;
     }
     // Links are left alone: they may lead out of the project.
     if !kind.is_file() {
         return;
     }
+    let Some(name) = entry.file_name().to_str() else {
+        return;
+    };
+    let lang = language_of(name);
+    let env = is_env_file(name);
+    let container = is_container_file(name);
+    if lang.is_none() && !env && !container {
+        return;
+    }
     let Some(path) = relative(root, entry.path()) else {
         return;
     };
-    if is_env_file(&entry.file_name().to_string_lossy()) {
-        return push(&|l| l.env_files.push(path.clone()));
+    if env {
+        found.env_files.push(path);
+        return;
     }
     if is_blocked_path(Path::new(&path)) {
         return;
     }
-    if is_container_file(&entry.file_name().to_string_lossy()) {
-        return push(&|l| l.containers.push(path.clone()));
-    }
-    let Some(lang) = language_of(&path) else {
+    if container {
+        found.containers.push(path);
         return;
-    };
+    }
+    let Some(lang) = lang else { return };
     let Ok(meta) = entry.metadata() else {
         return;
     };
     let stamp = stamp_of(&meta);
-    push(&|l| {
-        l.files.push(Entry {
-            path: path.clone(),
-            file: entry.path().to_path_buf(),
-            lang,
-            stamp,
-        });
+    found.files.push(Entry {
+        path,
+        file: entry.path().to_path_buf(),
+        lang,
+        stamp,
     });
 }
 
@@ -331,6 +355,38 @@ pub fn stamp_of(meta: &Metadata) -> Stamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_batches_keep_all_files_in_order_and_respect_ignores() {
+        let root = tempfile::tempdir().unwrap();
+        // Engine::open canonicalizes first, including the macOS /var symlink.
+        let root = root.path().canonicalize().unwrap();
+        for n in 0..64 {
+            let dir = root.join(format!("group-{n:02}"));
+            std::fs::create_dir(&dir).unwrap();
+            for name in [
+                "a.go",
+                "App.java",
+                ".env",
+                "Dockerfile",
+                "skip.go",
+                "notes.txt",
+            ] {
+                std::fs::write(dir.join(name), "").unwrap();
+            }
+            std::fs::write(dir.join(".ignore"), "skip.go\n").unwrap();
+        }
+        for _ in 0..3 {
+            let listing = list(&root).unwrap();
+            assert_eq!(listing.files.len(), 128);
+            assert_eq!(listing.containers.len(), 64);
+            assert_eq!(listing.env_files.len(), 64);
+            for (n, pair) in listing.files.as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!(pair[0].path, format!("group-{n:02}/App.java"));
+                assert_eq!(pair[1].path, format!("group-{n:02}/a.go"));
+            }
+        }
+    }
 
     #[test]
     fn case_insensitive_ignore_rules() {

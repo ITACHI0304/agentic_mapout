@@ -1050,3 +1050,37 @@ class Calc {
     let plain = run(p.root(), &["find", "--edit", "truncate"]);
     assert!(!text(&plain.stdout).contains("MASK = 7L"));
 }
+
+#[test]
+fn pack_keeps_go_contract_and_scopes_java_method_hints() {
+    let p = project(
+        "=== report.go
+package report
+// Build prepares a report.
+// It can return early.
+// More details.
+// Call once.
+// Input may be empty.
+// Safe to retry.
+// This middle line matters.
+// Invalid input panics.
+// End of contract.
+func Build() {}
+=== Metrics.java
+class Metrics {
+    public int score() { return 5; }
+    public int other() { return 100; }
+    public int other(int n) { return n; }
+}
+class Elsewhere {
+    public int unrelated() { return 987; }
+}
+",
+    );
+    let go = run(p.root(), &["find", "--pack", "Build"]);
+    assert!(text(&go.stdout).contains("This middle line matters"));
+    let java = run(p.root(), &["find", "--pack", "score"]);
+    let s = text(&java.stdout);
+    assert_eq!(s.matches("other:").count(), 1, "{s}");
+    assert!(!s.contains("unrelated") && !s.contains("return 100"), "{s}");
+}

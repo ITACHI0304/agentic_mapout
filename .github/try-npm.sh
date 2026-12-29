@@ -53,3 +53,11 @@ cd occupied
 echo unrelated > ".mapout/bin/mapout$exe"
 if npx --offline -y "${archive[0]}" setup; then exit 1; fi
 grep unrelated ".mapout/bin/mapout$exe"
+if [ -z "$exe" ]; then
+    cd "$work"
+    mkdir linked outside
+    ln -s ../outside linked/.mapout
+    cd linked
+    if npx --offline -y "${archive[0]}" setup; then exit 1; fi
+    test ! -e ../outside/bin
+fi
