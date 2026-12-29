@@ -1,0 +1,13 @@
+round,project,arm,seconds,tokens,cached_input,calls,commands,output_bytes,repeated_bytes,tool_detected,grade
+1,go,mapout,66.9,65945,56491,4,3,7522,217,1,PASS
+1,go,grep,68.84,70217,60093,4,3,9737,318,1,PASS
+1,go,codegraph,67.47,78551,66485,4,3,13199,0,1,PASS
+1,lucene,mapout,67.98,64034,54828,4,3,7220,220,1,PASS
+1,lucene,grep,57.64,57909,47042,3,2,14884,212,1,PASS
+1,lucene,codegraph,59.84,73306,62031,4,3,16388,1026,1,PASS
+2,go,mapout,73.16,81455,71637,5,4,7970,5,1,PASS
+2,go,grep,69.62,70470,60251,4,3,9449,0,1,PASS
+2,go,codegraph,76.93,91513,80031,5,4,13263,0,1,PASS
+2,lucene,mapout,60.67,61453,53188,4,3,4272,216,1,PASS
+2,lucene,grep,56.17,57920,47020,3,2,14709,212,1,PASS
+2,lucene,codegraph,63.53,60867,48754,3,2,17326,212,1,PASS

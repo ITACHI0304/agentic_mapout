@@ -2,6 +2,39 @@
 
 Measured on 27–29 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Go and Java follow-up
+
+On 29 December 2026, two validation rounds and three post-change rounds used 30 fresh Astra 6.3 medium sessions. Each round ran Go and Lucene concurrently with separate clean checkouts for Mapout, grep and CodeGraph 1.6.7. No sessions or control results were reused. Every edit passed independent focused checks. The Go grader also compared both default entry points against the pinned original on 1,000 deterministic input pairs per edit, including equal inputs and missing final newlines. Java checks cover 500 seeded cases per width from 0 through 32 and invalid widths. These are two tasks, not full upstream test suites.
+
+The [validation sessions](agent/go-java-before.csv) used 7dfc144, including the Java class selection fix. Both Java agents asked directly for methods without naming the owner, so this phase validates the workflow without isolating the owner fix. All four Mapout agents reopened source before editing. One also retried Go validation because the installed Go 1.27.5 was older than the checkout’s Go 1.28 directive.
+
+| Before · 4 sessions per tool | Total tokens | Without cached input | Calls | Mean elapsed |
+|---|---:|---:|---:|---:|
+| Mapout | 272,887 | 36,743 | 17 | 67.18 s |
+| Grep and rg | 256,516 | 42,110 | 14 | 63.07 s |
+| CodeGraph | 304,237 | 46,936 | 16 | 66.94 s |
+
+The revised pack adds short documentation excerpts and lexical matches for fields and Go helpers from the same file. It reads only the numeric Go version from the nearest indexed module directive for display. The extra context uses the remaining answer budget after requested bodies. Prompts, tool permissions and the installed Go version stayed the same.
+
+| After · 6 sessions per tool | Total tokens | Without cached input | Calls | Mean elapsed |
+|---|---:|---:|---:|---:|
+| Mapout | 334,919 | 52,589 | 20 | 66.86 s |
+| Grep and rg | 392,075 | 62,684 | 22 | 66.21 s |
+| CodeGraph | 425,946 | 66,681 | 23 | 67.94 s |
+
+[Post-change sessions](agent/go-java-after.csv) include fresh controls. Because the phases have different numbers of rounds, compare per-session means across phases. Mapout dropped from 68,222 to 55,820 total tokens per session (18.2%) and from 4.25 to 3.33 calls (21.6%). Mean elapsed time moved from 67.18 to 66.86 seconds, too small a change to infer a reliable speedup. Calls include edits and validation. Manual review of the command sequence found follow-up source reads in two of six sessions after the change, down from four of four. Both follow-ups occurred in round two. Go requested more of a long comment and Java searched for existing mask helpers.
+
+| Task · three rounds | Mapout tokens / mean s | Grep tokens / mean s | CodeGraph tokens / mean s |
+|---|---:|---:|---:|
+| Go diff | 171,932 / 67.76 | 209,823 / 67.95 | 239,529 / 75.53 |
+| Lucene BitUtil | 162,987 / 65.95 | 182,252 / 64.47 | 186,417 / 60.35 |
+
+Mapout used fewer total tokens than grep on all six comparisons and fewer than CodeGraph on five. CodeGraph won the second Lucene round. The Java agents requested the class with its methods in rounds two and three, exercising the earlier class selection fix. Totals include cached input and output. Elapsed times include validation by the agent and exclude indexing and independent grading.
+
+[Warm CLI measurements](agent/go-java-native.csv) used five alternating repetitions per build after one warm-up with the agents idle. The Go pack grew from 4,031 to 4,898 bytes and Lucene from 2,578 to 3,724 bytes. Median lookup time went from 76.6 to 79.8 ms on Go and 47.6 to 47.2 ms on Lucene. Median peak RSS went from 147.1 to 147.2 MiB and 74.7 to 74.8 MiB respectively. Every repetition retained the expected source location. The token savings came with larger initial answers and fewer follow-ups.
+
+To reproduce, use the [four-language setup](#reproduce-the-four-language-comparison) with only the `lucene go` pair and a new root for each phase. Use two rounds with Mapout 7dfc144 and three with the revised binary. Run `python3.13 bench/agent/grade_multilang.py "$ROOT" --projects go lucene --rounds 2` or change the count to 3 for the second phase. Add `--projects go lucene` to the native probe command to limit it to these tasks.
+
 ## Four more languages
 
 [36 fresh sessions](agent/multilang.csv) on 29 December 2026. Totals include input and output. Subtracting cached input gives a separate measure of new tokens. Neither column estimates the cost of a subscription. Elapsed time includes editing and validation and excludes indexing and independent grading.

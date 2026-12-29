@@ -35,6 +35,7 @@ def main():
     p.add_argument("root", type=Path)
     p.add_argument("--before", type=Path, required=True)
     p.add_argument("--after", type=Path, required=True)
+    p.add_argument("--projects", nargs="+", choices=PINS)
     a = p.parse_args()
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow(
@@ -51,6 +52,8 @@ def main():
         ]
     )
     for project, (query, anchor) in {**NAV, **PACK}.items():
+        if a.projects and project not in a.projects:
+            continue
         if project in NAV:
             option = "--nav"
             arms = {"after": (a.after, "repos")}

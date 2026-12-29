@@ -56,7 +56,13 @@ def grade(root, task, tmp):
     elif task == "go":
         shutil.copyfile(root / "src/internal/diff/diff.go", tmp / "diff.go")
         shutil.copyfile(CHECKS / "context_test.go", tmp / "context_test.go")
-        run("go", "test", "-count=1", "diff.go", "context_test.go", cwd=tmp)
+        shutil.copyfile(CHECKS / "default_test.go", tmp / "default_test.go")
+        (tmp / "go.mod").write_text("module example.org/check\ngo 1.21\n")
+        (tmp / "original").mkdir()
+        (tmp / "original/diff.go").write_bytes(
+            sp.check_output(["git", "show", "HEAD:src/internal/diff/diff.go"], cwd=root)
+        )
+        run("go", "test", "-count=1", ".", cwd=tmp)
     else:
         raise ValueError(task)
 
@@ -120,7 +126,10 @@ def audit(base, n, task):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("root", type=Path)
-    p.add_argument("--round", type=int, choices=(1, 2, 3))
+    rounds = p.add_mutually_exclusive_group()
+    rounds.add_argument("--round", type=int, choices=(1, 2, 3))
+    rounds.add_argument("--rounds", type=int, choices=(1, 2, 3), default=3)
+    p.add_argument("--projects", nargs="+", choices=TASKS)
     a = p.parse_args()
     w = csv.writer(sys.stdout, lineterminator="\n")
     w.writerow(
@@ -140,8 +149,8 @@ def main():
         ]
     )
     failed = False
-    for n in [a.round] if a.round else (1, 2, 3):
-        for t in TASKS:
+    for n in [a.round] if a.round else range(1, a.rounds + 1):
+        for t in a.projects or TASKS:
             for row in audit(a.root.resolve(), n, t):
                 w.writerow(row)
                 sys.stdout.flush()

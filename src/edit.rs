@@ -403,6 +403,9 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
         let text = crate::secrets::redact(&text);
         let lang = g.file(file).lang;
         let mut imports = Vec::new();
+        if matches!(lang, Lang::Go | Lang::Java) && page.room() > 128 {
+            local_context(engine, file, &text, spans, page);
+        }
         let mut go_group = false;
         for (idx, line) in text.lines().take(48).enumerate() {
             let n = idx as u32 + 1;
@@ -422,7 +425,8 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
             {
                 continue;
             }
-            if (grouped && (line.contains('"') || line.trim() == ")"))
+            if (matches!(lang, Lang::Go | Lang::Java) && line.starts_with("package "))
+                || (grouped && (line.contains('"') || line.trim() == ")"))
                 || (lang == Lang::JavaScript && line.starts_with("module.exports = "))
                 || ["from ", "import ", "use ", "#include ", "#!["]
                     .iter()
@@ -436,6 +440,100 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
             page.list(&label, &imports, "\n", 640);
         }
     }
+}
+
+/// Include local editing context only after all requested bodies fit. These
+/// are lexical matches in the same file, not resolved dependency edges.
+fn local_context(engine: &Engine, file: u32, text: &str, spans: &[Span], page: &mut Page) {
+    use crate::graph::parent_dir;
+    use crate::modules::{ancestors, within};
+    let g = engine.graph();
+    let f = g.file(file);
+    if f.lang == Lang::Go
+        && let Some(id) =
+            ancestors(parent_dir(&f.path)).find_map(|d| g.file_at(&within(d, "go.mod")))
+        && g.file(id).skipped.is_none()
+        && let Some(manifest) = engine.current(id)
+        && let Some(version) = manifest.lines().find_map(|line| {
+            let mut words = line.split_whitespace();
+            (words.next()? == "go").then(|| words.next()).flatten()
+        })
+        && version.len() <= 24
+        && version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+    {
+        page.line(&format!("{}: go {version}", shown(&g.file(id).path)));
+    }
+    let lines: Vec<_> = text.lines().collect();
+    let local: Vec<_> = spans.iter().filter(|s| s.id.file == file).collect();
+    let covered = |n| local.iter().any(|s| (s.first..=s.last).contains(&n));
+    let mut words = FxHashSet::default();
+    let mut hints = Vec::new();
+    for span in &local {
+        let start = span.first.saturating_sub(1) as usize;
+        let Some(body) = lines.get(start..span.last as usize) else {
+            continue;
+        };
+        for line in body {
+            words.extend(
+                line.split(|c: char| c != '_' && !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty()),
+            );
+        }
+        let mut first = start;
+        if f.lang == Lang::Go {
+            while first > 0 && start - first < 64 && lines[first - 1].trim_start().starts_with("//")
+            {
+                first -= 1;
+            }
+        } else if start > 0 && lines[start - 1].trim_end().ends_with("*/") {
+            for i in (start.saturating_sub(16)..start).rev() {
+                if lines[i].trim_start().starts_with("/**") {
+                    first = i;
+                    break;
+                }
+                if !lines[i].trim_start().starts_with('*') {
+                    break;
+                }
+            }
+        }
+        for (i, line) in lines[first..start].iter().enumerate() {
+            let n = first + i + 1;
+            if (i < 6 || n == start) && !covered(n as u32) {
+                hints.push(format!("{n} {line}"));
+            }
+        }
+    }
+    for d in &f.defs {
+        if hints.len() >= 28 {
+            break;
+        }
+        if !words.contains(f.str(d.name))
+            || covered(d.line)
+            || !local.iter().any(|s| g.def(s.id).parent == d.parent)
+            || !(d.kind.is_value()
+                || f.lang == Lang::Go && (d.kind.is_type() || d.kind.is_callable()))
+        {
+            continue;
+        }
+        let end = if d.end_line.saturating_sub(d.start_line) <= 14 {
+            d.end_line
+        } else {
+            d.line
+        };
+        if let Some(block) = lines.get(d.start_line.saturating_sub(1) as usize..end as usize)
+            && !(d.start_line..=end).any(covered)
+        {
+            hints.push(format!("{} {}", d.start_line, block.join("\n")));
+        }
+    }
+    page.list(
+        &format!("local context {}:", shown(&f.path)),
+        &hints,
+        "\n",
+        1700,
+    );
 }
 
 /// File-name matches are navigation hints, not verified call edges.

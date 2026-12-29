@@ -987,3 +987,66 @@ fn pack_does_not_truncate_requested_java_member_behind_its_owner() {
     );
     assert!(!answer.contains("field0"));
 }
+
+#[test]
+fn pack_includes_local_contracts_and_only_the_nearest_go_version() {
+    let p = project(
+        "=== go.mod
+module root
+go 1.19
+=== sub/go.mod
+module private.example/team
+go 1.26.2 // internal-note
+require private.example/lib v1.0.0
+=== sub/math/sum.go
+package math
+
+type pair struct { x, y int }
+
+// Sum returns the combined value.
+// ghp_1234567890abcdefghijklmnopqrstuvwxyz
+func Sum(p pair) int { return twice(p.x) + p.y }
+
+func twice(x int) int { return x + x }
+func unused() int { return 991 }
+=== Calc.java
+class Calc {
+    private static final long MASK = 7L;
+    private static final long OTHER = 123L;
+    /** Keep the low bits. */
+    public long truncate(long v) { return v & MASK; }
+}
+",
+    );
+    let go = run(p.root(), &["find", "--pack", "Sum"]);
+    let s = text(&go.stdout);
+    for expected in [
+        "sub/go.mod",
+        "go 1.26.2",
+        "package math",
+        "// Sum returns",
+        "type pair struct",
+        "func twice",
+    ] {
+        assert!(s.contains(expected), "{s}");
+    }
+    assert!(s.contains("[redacted]"), "{s}");
+    for hidden in [
+        "1.19",
+        "private.example",
+        "internal-note",
+        "991",
+        "1234567890",
+    ] {
+        assert!(!s.contains(hidden), "{s}");
+    }
+    let java = run(p.root(), &["find", "--pack", "truncate"]);
+    let s = text(&java.stdout);
+    assert!(
+        s.contains("Keep the low bits") && s.contains("MASK = 7L"),
+        "{s}"
+    );
+    assert!(!s.contains("OTHER"), "{s}");
+    let plain = run(p.root(), &["find", "--edit", "truncate"]);
+    assert!(!text(&plain.stdout).contains("MASK = 7L"));
+}
