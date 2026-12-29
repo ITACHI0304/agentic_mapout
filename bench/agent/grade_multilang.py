@@ -11,10 +11,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-from multilang import PINS, TASKS
+import coding
+import grade_extended
+import multilang
 from output_bytes import measure
 
 import bench
+
+PINS = {**coding.PINS, **multilang.PINS}
+TASKS = {**coding.TASKS, **coding.EXTRA, **multilang.TASKS}
 
 CHECKS = Path(__file__).resolve().parent / "checks"
 TOOLS = {
@@ -63,6 +68,8 @@ def grade(root, task, tmp):
             sp.check_output(["git", "show", "HEAD:src/internal/diff/diff.go"], cwd=root)
         )
         run("go", "test", "-count=1", ".", cwd=tmp)
+    elif task in coding.PINS:
+        grade_extended.grade(root, task, tmp, rust_ts=True)
     else:
         raise ValueError(task)
 
@@ -150,7 +157,7 @@ def main():
     )
     failed = False
     for n in [a.round] if a.round else range(1, a.rounds + 1):
-        for t in a.projects or TASKS:
+        for t in a.projects or multilang.TASKS:
             for row in audit(a.root.resolve(), n, t):
                 w.writerow(row)
                 sys.stdout.flush()

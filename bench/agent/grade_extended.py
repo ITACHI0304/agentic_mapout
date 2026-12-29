@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 
 def grade(root, project, out, *, rust_ts=False):
     def run(*cmd):
-        sp.run(cmd, cwd=root, check=True, timeout=120)
+        sp.run(cmd, cwd=root, check=True, timeout=120, stdout=sys.stderr)
 
     if project == "ripgrep":
         lib = out / "libgrep_matcher.rlib"

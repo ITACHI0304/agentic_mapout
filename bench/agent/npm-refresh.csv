@@ -1,0 +1,17 @@
+project,tool,original,shifted,restored
+ripgrep,0.1.0,1,1,1
+ripgrep,0.1.1,1,1,1
+rocksdb,0.1.0,1,1,1
+rocksdb,0.1.1,1,1,1
+cpython,0.1.0,1,1,1
+cpython,0.1.1,1,1,1
+vscode,0.1.0,1,1,1
+vscode,0.1.1,1,1,1
+react,0.1.0,0,0,0
+react,0.1.1,1,1,1
+redis,0.1.0,1,1,1
+redis,0.1.1,1,1,1
+go,0.1.0,1,1,1
+go,0.1.1,1,1,1
+lucene,0.1.0,1,1,1
+lucene,0.1.1,1,1,1

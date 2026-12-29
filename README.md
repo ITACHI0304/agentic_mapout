@@ -14,7 +14,7 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Rust, TypeScript, JavaScript, C, Go and Java have repeated coding trials. Python and C++ have smaller coding comparisons. Results for one language may not carry over to another.
+It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. All eight languages have two rounds of coding trials on the published 0.1.0 package. Results for one language may not carry over to another.
 
 ## One-time setup
 
@@ -157,7 +157,7 @@ For Python, JavaScript and TypeScript, `complete list` means that every place wh
 
 ## Disk and memory
 
-The v0.1.0 npm download is **18.4 MB**. The five-platform package is **78.3 MB** unpacked. npm can also retain the compressed archive in its cache. Setup copies only the matching executable (**15.0–16.3 MB**) into each project. The index size depends on the repository. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
+The v0.1.1 npm archive is **18.5 MB** compressed and **78.2 MB** unpacked across five platforms. npm can also retain the compressed archive in its cache. Setup copies only the matching executable (**15.0–16.3 MB**) into each project. The index size depends on the repository. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
 
 | Project | Index on disk | Initial indexing peak RAM | Warm CLI peak RAM | MCP RAM after 21 queries |
 |---|---:|---:|---:|---:|
@@ -188,7 +188,25 @@ Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find 
 
 ## Results
 
-**Latest Go and Java speed tests.** In three fresh Astra 6.3 medium rounds on Go diff and Lucene BitUtil, Mapout used **11.9% fewer total tokens than grep and 12.6% fewer than CodeGraph**. All 18 edits passed the focused checks. The mean times were close, and CodeGraph was fastest on Java.
+### Eight-language npm benchmark
+
+We installed `@itachi0304/mapout@0.1.0` from npm and ran two fresh Astra 6.3 medium rounds on ripgrep, RocksDB, CPython, VS Code, React, Redis, Go and Lucene. Every tool passed all 16 focused edit checks.
+
+| Tool | Total tokens | Excluding cached input | Tool calls | Mean time per edit |
+|---|---:|---:|---:|---:|
+| Mapout 0.1.0 | 1,249,247 | 171,903 | 75 | 72.55 s |
+| CodeGraph 1.6.7 | 1,362,549 | 195,716 | 76 | 76.48 s |
+| Grep or rg | 1,241,668 | 195,522 | 69 | 73.78 s |
+
+Mapout used **8.3% fewer total tokens than CodeGraph and 0.6% more than grep**. Excluding cached input, Mapout used about 12% fewer tokens than either alternative. Grep beat Mapout on total tokens for Python, TypeScript, C and Java. One task per language and two runs per tool give a limited picture of performance.
+
+**What changed in 0.1.1.** Navigation now finds the tested Flow function in React. The VS Code interface lookup with `find --pack` used 439 MiB peak RAM, down from 803 MiB. Across the eight large-file probes, median warm `find --nav` time fell from 27.8 to 22.0 ms. Path-scoped git grep took 11.1 ms and CodeGraph node took 92.9 ms. Both received the file path. Mapout searched by symbol alone. Some packed queries slowed down, including RocksDB. These are native CLI measurements. Agent token totals above apply to 0.1.0.
+
+[Per-language results, memory measurements, methodology and raw data](bench/RESULTS.md#public-npm-package-across-eight-languages)
+
+### Earlier coding trials
+
+**Go and Java speed tests.** In three fresh Astra 6.3 medium rounds on Go diff and Lucene BitUtil, Mapout used **11.9% fewer total tokens than grep and 12.6% fewer than CodeGraph**. All 18 edits passed the focused checks. The mean times were close, and CodeGraph was fastest on Java.
 
 | Tool | Total tokens | Without cached input | Calls | Mean elapsed |
 |---|---:|---:|---:|---:|

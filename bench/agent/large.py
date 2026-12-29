@@ -19,19 +19,20 @@ SYMBOLS = {
 ARMS = ["before", "after", "codegraph", "grep"]
 
 
-def timed(root, cmd):
+def timed(root, cmd, *, include_status=False):
     start = time.monotonic()
     with sp.Popen(cmd, cwd=root, stdout=sp.PIPE, stderr=sp.STDOUT) as proc:
         output = proc.stdout.read()
         _, status, usage = os.wait4(proc.pid, 0)
         proc.returncode = os.waitstatus_to_exitcode(status)
-        if proc.returncode:
+        if proc.returncode and not include_status:
             raise RuntimeError(output[-500:])
-    return (
+    result = (
         round(time.monotonic() - start, 4),
         usage.ru_maxrss * (1024 if sys.platform.startswith("linux") else 1),
         output,
     )
+    return (*result, proc.returncode) if include_status else result
 
 
 def measure(args):

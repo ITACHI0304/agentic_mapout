@@ -1,6 +1,48 @@
 # Results
 
-Measured on 27–29 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
+Measured on 27–30 December 2026 with Mapout 0.1.0 and 0.1.1 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
+
+## Public npm package across eight languages
+
+On 29–30 December 2026 we installed `@itachi0304/mapout@0.1.0` from the public registry and ran the native executable installed by `setup`. Each row covers two fresh Astra 6.3 medium sessions **per tool** on the same pinned task. Each cell gives **total tokens across both sessions / mean elapsed seconds**. All 48 completed edits passed focused checks. Accuracy here measures behavior on those checks. It does not cover the full upstream suites or every requirement such as documentation quality.
+
+| Task | Mapout 0.1.0 | CodeGraph 1.6.7 | Grep or rg |
+|---|---:|---:|---:|
+| Rust · ripgrep byte set iteration | 128,180 / 69.1 | 178,241 / 88.3 | 168,877 / 88.8 |
+| C++ · RocksDB slice consumption | 158,362 / 77.7 | 185,816 / 90.1 | 161,846 / 72.6 |
+| Python · CPython strict CSV | 203,377 / 81.0 | 243,230 / 88.1 | 165,528 / 74.6 |
+| TypeScript · VS Code bounded searches | 177,546 / 100.8 | 188,658 / 95.9 | 156,712 / 93.3 |
+| JavaScript · React comment extraction | 173,673 / 63.1 | 178,597 / 63.3 | 195,429 / 69.2 |
+| C · Redis list moves | 141,776 / 70.7 | 116,629 / 60.0 | 131,137 / 64.1 |
+| Go · configurable diff context | 137,673 / 60.3 | 146,397 / 67.1 | 138,787 / 67.0 |
+| Java · Lucene bit operations | 128,660 / 57.7 | 124,981 / 59.1 | 123,352 / 60.7 |
+
+Mapout used the fewest total tokens on four tasks. It used more than both alternatives on Redis and Lucene. Compared with grep, Mapout used 43.96% fewer command output bytes but made 75 tool calls versus 69. Total tokens were lower than grep in round one (659,488 versus 671,811) and higher in round two (589,759 versus 569,857). Two rounds on one task per language give limited evidence about other tasks. Timing includes model and tool latency, with up to six sessions running concurrently. The second Go triplet hit the allowance limit before completion. All three interrupted sessions were excluded and replaced together on fresh checkouts after the reset.
+
+[Session measurements](agent/npm-010-agents.csv) include input plus output as reported by the CLI. Subtracting cached input gives a separate metric. Neither measure is a bill. Repeated bytes count exact nonblank lines seen in a previous command. Both graph tools started indexed. Agents could use shell commands. The Mapout prompt recommended one packed query, CodeGraph suggested node or explore, and the grep arm allowed git grep, grep or rg. Each session used its own working tree, with no web search, memories or project instructions.
+
+For replication, use the commits and prompts in [coding.py](agent/coding.py), [large.py](agent/large.py) and [multilang.py](agent/multilang.py). For each round N and project P, prepare clean `jobs/N/P-{mapout,codegraph,grep}` checkouts. Build the Mapout index there and verify CodeGraph status on the matching revision. Run `coding.py --project P` with the round directory as `--root`, `logs/N-P` as `--out`, paths to both executables and explicit allowance opt-in. Save stdout to `logs/N-P.csv`. Run [grade_multilang.py](agent/grade_multilang.py) on the parent directory with `--round N --projects P`. It checks pins, token accounting, tool invocation and [independent tests](agent/checks/). Rust requires a compiled memchr rlib in MEMCHR.
+
+### Large-file probes and patch comparison
+
+We used [large_files.py](agent/large_files.py) on eight files of 2,722–11,059 lines in checkouts with 231–21,770 tracked files. The Rust checkout is much smaller than the others. These are separate native CLI probes. RAM is peak resident memory of a single process from wait4, excluding the agent, model and index build. Each cell gives **median milliseconds / median peak MiB** over five warm runs after one warmup. The paired run alternated order. Background work and caches can affect these timings.
+
+| Repository | 0.1.0 nav | 0.1.1 nav | CodeGraph node | git grep | 0.1.0 pack | 0.1.1 pack |
+|---|---:|---:|---:|---:|---:|---:|
+| ripgrep | 9.4 / 6.8 | 9.5 / 6.8 | 113.8 / 75.0 | 12.0 / 6.1 | 244.6 / 45.4 | 259.8 / 45.8 |
+| rocksdb | 21.7 / 14.2 | 18.0 / 13.9 | 135.3 / 77.4 | 12.9 / 6.6 | 1068.0 / 103.8 | 1286.3 / 103.9 |
+| cpython | 28.3 / 18.7 | 21.2 / 18.6 | 91.8 / 75.8 | 11.4 / 7.0 | 261.1 / 130.2 | 259.0 / 130.1 |
+| vscode | 129.0 / 58.7 | 99.3 / 58.8 | 87.9 / 76.5 | 11.2 / 13.3 | 676.1 / 803.2 | 498.3 / 438.8 |
+| react | 26.1 / 17.1 (miss) | 22.3 / 17.5 | 85.6 / 77.0 | 10.0 / 8.3 | 49.3 / 53.0 (miss) | 289.5 / 80.3 |
+| redis | 11.7 / 10.8 | 10.9 / 11.0 | 84.3 / 78.0 | 9.5 / 6.4 | 376.0 / 52.3 | 420.9 / 52.5 |
+| go | 45.4 / 21.6 | 40.9 / 21.9 | 82.1 / 76.2 | 9.8 / 10.4 | 443.8 / 171.0 | 404.3 / 171.1 |
+| lucene | 47.9 / 17.2 | 48.6 / 16.9 | 165.0 / 112.9 | 15.1 / 8.3 | 647.4 / 114.5 | 760.0 / 114.0 |
+
+Mapout received a symbol alone. CodeGraph and git grep also received the file path. The check asks whether the output contains the known path and a line or range covering the target. It does not score false positives. The tools return different amounts of information. Grep was usually fastest and used the least memory. Mapout's pack adds source, tests and call context. For simple lookups, prefer nav.
+
+The published build missed React's Flow-annotated renderRootSync in both modes. The patch found all eight targets and tracked all eight through a one-line insertion and restoration. The VS Code interface query dropped from 803.2 to 438.8 MiB by resolving ancestry only where the named member could exist. The RocksDB pack got slower. Across one repetition of the eight initial coding queries per build, output fell from 37,891 to 34,976 bytes. The biggest latency improvement was the Redis edit query (957 to 21 ms median). The CPython edit query rose from 459 to 630 ms while returning more test locations in fewer bytes. These replays measure command output and runtime. Fresh agent token savings for 0.1.1 remain unverified.
+
+[Initial public build probes](agent/npm-010-files.csv) · [Paired release-build probes and replays](agent/npm-011-files.csv) · [Edit and restore checks](agent/npm-refresh.csv). To repeat the paired probes, use clean pinned directories named P-mapout, P-before and P-codegraph under one root, with CodeGraph already indexed. Run `python3 bench/agent/large_files.py ROOT --mapout NEW_BINARY --before OLD_BINARY --codegraph CODEGRAPH_BINARY`. The replay rows leave the unrelated large-file anchor blank.
 
 ## Go and Java speed tests
 

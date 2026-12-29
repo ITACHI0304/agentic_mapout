@@ -75,7 +75,7 @@ def main():
     p.add_argument(
         "--rust-only", action="store_true", help="Run all three arms on Rust only"
     )
-    p.add_argument("--project", choices=multilang.TASKS)
+    p.add_argument("--project", choices={**TASKS, **EXTRA, **multilang.TASKS})
     a = p.parse_args()
     if a.rust_only and a.rust_followup:
         p.error("--rust-only requires fresh controls")
@@ -107,7 +107,7 @@ def main():
             "Includes adjacent Rust impls, TS overloads and test hints. Read gaps only."
         )
     if a.project:
-        tasks = {a.project: multilang.TASKS[a.project]}
+        tasks = {a.project: {**TASKS, **EXTRA, **multilang.TASKS}[a.project]}
         HINT["mapout"] = (
             "Use preindexed mapout find --pack NAME... once for existing target symbols. Read only gaps."
         )
@@ -150,7 +150,7 @@ def main():
         root = a.root / f"{t}-{arm}"
         if sp.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True
-        ).strip() != (multilang.PINS if a.project else PINS)[t] or sp.check_output(
+        ).strip() != {**PINS, **multilang.PINS}[t] or sp.check_output(
             ["git", "status", "--porcelain"], cwd=root
         ):
             raise ValueError(root.name)
@@ -205,7 +205,7 @@ def main():
             )
             + (
                 "Run rustfmt --edition 2024 --config skip_children=true on changed Rust sources before validation. "
-                if a.rust_only
+                if a.rust_only or a.project == "ripgrep"
                 else ""
             )
             + HINT[arm],
