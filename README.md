@@ -18,28 +18,34 @@ It is one program with no background process, no account and no network use. It 
 
 ## One-time setup
 
-**From a local checkout**, run this single command in the root of the trusted project you want to map. It assumes the Mapout checkout is a sibling directory and requires Node 18+ and Rust 1.90+ with Cargo.
+Run this once from the root of a trusted project with Node.js 18+ and npm installed.
 
 ```sh
-node ../agentic_mapout/npm/setup.mjs
+npx -y @itachi0304/mapout setup
 ```
 
-**With a prebuilt archive**, you only need Node 18+ and npm. Run this instead, replacing the example path with your matching archive.
+[Mapout on npm](https://www.npmjs.com/package/@itachi0304/mapout) includes native binaries for macOS and Linux on ARM64 and x64, plus Windows x64. No Rust toolchain, GitHub access or npm login is needed. To pin the first release, use `npx -y @itachi0304/mapout@0.1.0 setup`.
+
+Setup installs the matching executable in `.mapout/bin/` and configures your agents. It leaves the application’s package manifest alone. Reopen your agent and approve project trust or the MCP server if prompted. Ask it to **map the project, show where a method is called and identify tests affected by a change**. The first query builds the index. The installed executable works independently of Node and npm’s cache.
+
+To upgrade, close active Mapout servers, move your previous executable aside and repeat setup. Setup refuses to overwrite a different executable.
+
+<details>
+<summary>Offline installation and source builds</summary>
+
+With a matching platform archive, run the following from your project. Replace the example path with your archive.
 
 ```sh
 npx --offline -y ../mapout-darwin-arm64.tgz setup
 ```
 
-Archives support macOS (`darwin-arm64`, `darwin-x64`), Linux (`linux-arm64`, `linux-x64`) and Windows (`win32-x64`). The public registry package has not been published. [Maintainer instructions for npm](npm/PUBLISH.md)
+With a sibling Mapout checkout, Node 18+ and Rust 1.90+ with Cargo, install from source using one command.
 
-Both options install the native program in `.mapout/bin/` and configure your agents automatically. They leave the application’s package manifest alone and refuse to overwrite a different executable. The installed program runs independently of Node. To upgrade, close active Mapout servers, move your previous executable aside and repeat setup.
+```sh
+node ../agentic_mapout/npm/setup.mjs
+```
 
-Reopen your agent and approve project trust or the MCP server if prompted. You can now ask it to **map the project, show where a method is called and identify tests affected by a change**. The agent starts mapout on demand. Indexing happens on the first query. The commands below are optional examples.
-
-<details>
-<summary>Build the archive or install from source</summary>
-
-From a checkout of this branch with Rust 1.90+ and Node 18+, build the native archive for your own platform. The release workflow also creates these archives and checksums for tagged builds.
+To build a platform archive yourself, run this in the Mapout checkout. The release workflow also creates these archives and checksums for tagged builds.
 
 ```sh
 node npm/pack.mjs
@@ -55,6 +61,8 @@ cargo install --path ../agentic_mapout --root .mapout --locked
 ```
 
 On Windows use `.\.mapout\bin\mapout.exe`. The [Unix](install.sh) and [PowerShell](install.ps1) installers require GitHub release assets.
+
+[Maintainer instructions for npm](npm/PUBLISH.md)
 
 </details>
 
@@ -149,7 +157,7 @@ For Python, JavaScript and TypeScript, `complete list` means that every place wh
 
 ## Disk and memory
 
-On an Apple silicon Mac, the offline archive was **3.35 MiB** and the installed native program **14.32 MiB** per project. A fresh npm cache used about 17.7 MiB separately. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
+The v0.1.0 npm download is **18.4 MB**. The five-platform package is **78.3 MB** unpacked. npm can also retain the compressed archive in its cache. Setup copies only the matching executable (**15.0–16.3 MB**) into each project. The index size depends on the repository. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
 
 | Project | Index on disk | Initial indexing peak RAM | Warm CLI peak RAM | MCP RAM after 21 queries |
 |---|---:|---:|---:|---:|
