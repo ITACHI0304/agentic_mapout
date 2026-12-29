@@ -1,6 +1,6 @@
 [package]
 name = "mapout"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.90"
 description = "Small, current, accurate answers about a code repository, for coding agents"
@@ -16,6 +16,7 @@ anyhow = "1.0.105"
 blake3 = "1.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"
+memchr = "2.8"
 postcard = { version = "1", features = ["use-std"] }
 rayon = "1.12.0"
 regex = "1.13.2"

@@ -340,6 +340,44 @@ impl Graph {
         out
     }
 
+    /// Resolve ancestry only for classes declaring the requested member.
+    /// Out-of-line members can have names absent from their owner's file.
+    pub fn implementing_members(&self, parent: DefId, name: &str) -> Vec<DefId> {
+        if let Some(all) = self.heirs.get() {
+            return all
+                .get(&parent)
+                .into_iter()
+                .flatten()
+                .flat_map(|h| self.members_named(*h, name))
+                .collect();
+        }
+        self.files
+            .par_iter()
+            .enumerate()
+            .flat_map_iter(|(file, facts)| {
+                let mut out = Vec::new();
+                let mut eval = crate::eval::Eval::new(self);
+                let local = facts.strings.find(name).is_some();
+                for (i, def) in facts.defs.iter().enumerate() {
+                    let id = DefId {
+                        file: file as u32,
+                        def: i as u32,
+                    };
+                    if (def.bases.is_empty() && !self.extra_bases.contains_key(&id))
+                        || (!local && !self.attached.contains_key(&id))
+                    {
+                        continue;
+                    }
+                    let members = self.members_named(id, name);
+                    if !members.is_empty() && eval.ancestors(id).contains(&parent) {
+                        out.extend(members);
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
     /// Every class below another one.
     pub fn heirs(&self, class: DefId) -> &[DefId] {
         // No parallel work in here: a thread waiting for the lock could be

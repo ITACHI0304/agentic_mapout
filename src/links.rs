@@ -262,11 +262,8 @@ fn implementing(g: &Graph, targets: &[DefId]) -> Vec<DefId> {
         let holder = g.holder(*target).filter(|h| {
             g.def(*h).kind == Kind::Interface && g.file(h.file).lang.family() == Lang::JavaScript
         });
-        if holder.is_some() {
-            g.prepare_heirs();
-        }
-        for heir in holder.map_or(&[][..], |h| g.heirs(h)) {
-            out.extend(g.members_named(*heir, g.name(*target)));
+        if let Some(holder) = holder {
+            out.extend(g.implementing_members(holder, g.name(*target)));
         }
     }
     out

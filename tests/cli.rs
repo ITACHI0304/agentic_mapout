@@ -1084,3 +1084,121 @@ class Elsewhere {
     assert_eq!(s.matches("other:").count(), 1, "{s}");
     assert!(!s.contains("unrelated") && !s.contains("return 100"), "{s}");
 }
+
+#[test]
+fn flow_function_is_available_to_both_indexes() {
+    let p = project(
+        "=== calc.js
+/** @flow */
+import type {Node} from './types';
+export function recalculate(root: Node, retries: number): number {
+  return retries + root.count;
+}
+",
+    );
+    for mode in ["--nav", "--pack"] {
+        let out = run(p.root(), &["find", mode, "recalculate"]);
+        let s = text(&out.stdout);
+        assert!(out.status.success() && s.contains("calc.js:3-5"), "{s}");
+    }
+}
+
+#[test]
+fn navigation_redacts_before_filtering_multiline_values() {
+    let marker = "PRIVATE KEY";
+    let p = project(&format!(
+        "=== fixture.py
+def fixture():
+    value = '''-----BEGIN {marker}-----
+ABCDEF1234567890
+-----END {marker}-----'''
+    return value
+"
+    ));
+    for args in [vec!["--body"], vec!["--lines", "ABCDEF|return"]] {
+        let out = run(
+            p.root(),
+            &[&["find", "--nav", "fixture"][..], &args].concat(),
+        );
+        let s = text(&out.stdout);
+        assert!(
+            out.status.success() && s.contains("return value") && !s.contains("ABCDEF"),
+            "{s}"
+        );
+    }
+}
+
+#[test]
+fn native_test_anchors_survive_a_matching_binding() {
+    let p = project(
+        "=== widget.hpp
+class Widget {
+ public:
+  int count() const;
+};
+=== widget_test.cc
+TEST(WidgetTest, CanCount) {
+  Widget w;
+}
+=== WidgetTest.java
+public class WidgetTest {
+    public void bindingOnly() {}
+}
+",
+    );
+    let out = run(p.root(), &["find", "--pack", "Widget", "WidgetTest"]);
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("widget_test.cc")
+            && s.contains("TEST(WidgetTest, CanCount) {")
+            && s.contains("WidgetTest.java:")
+            && !s.contains("bindingOnly"),
+        "{s}"
+    );
+    let direct = run(p.root(), &["find", "--pack", "WidgetTest"]);
+    assert!(text(&direct.stdout).contains("bindingOnly"));
+}
+
+#[test]
+fn large_python_test_classes_keep_late_test_locations() {
+    let filler = "        assert True\n".repeat(500);
+    let p = project(&format!(
+        "=== core.py
+def example():
+    return True
+=== test_core.py
+class TestCore:
+    def test_start(self):
+{filler}
+    def test_last(self):
+        assert example()
+"
+    ));
+    let out = run(p.root(), &["find", "--pack", "example", "TestCore"]);
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("test_last:") && s.contains("body omitted") && s.contains("return True"),
+        "{s}"
+    );
+}
+
+#[test]
+fn bare_c_type_prefers_definition_and_keeps_field_location() {
+    let p = project(
+        "=== a.h
+typedef struct item {
+    int count;
+} item;
+=== b.c
+struct other {
+    int item;
+};
+",
+    );
+    let out = run(p.root(), &["find", "--pack", "item"]);
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("int count") && s.contains("b.c:2") && !s.contains("int item"),
+        "{s}"
+    );
+}

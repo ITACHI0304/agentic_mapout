@@ -117,11 +117,19 @@ pub fn find(
     }
     let mut hits = Vec::new();
     let mut found = vec![false; names.len()];
+    // Names are stored as contiguous UTF-8 in each record. A byte miss
+    // excludes that record. Always decode and verify positive candidates.
+    let needle = (names.len() == 1).then(|| {
+        memchr::memmem::Finder::new(names[0].rsplit('.').next().unwrap_or_default().as_bytes())
+    });
     let mut remaining = bytes.as_slice();
     while !remaining.is_empty() {
         let ((path, _, _, _, hash, mut defs), tail) =
             postcard::take_from_bytes::<Record>(remaining)?;
         remaining = tail;
+        if needle.as_ref().is_some_and(|n| n.find(defs).is_none()) {
+            continue;
+        }
         while !defs.is_empty() {
             let ((name, owner, start, end), tail) = postcard::take_from_bytes::<Definition>(defs)?;
             defs = tail;
@@ -173,6 +181,9 @@ pub fn find(
                 blake3::hash(text.as_bytes()).as_bytes() == &hash,
                 "source changed, retry"
             );
+            // Multiline credentials must be removed before filtering by
+            // line, even when only a middle line of the block matches.
+            let text = crate::secrets::redact(&text);
             let mut header = hits.len() > 1;
             for (j, line) in text
                 .lines()

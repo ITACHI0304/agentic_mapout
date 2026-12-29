@@ -415,12 +415,10 @@ fn implementations(g: &Graph, symbol: &Symbol) -> Vec<DefId> {
     let holder = g.holder(symbol[0]).filter(|h| {
         matches!(g.def(*h).kind, Kind::Interface | Kind::Trait) && g.is_member(symbol[0])
     });
-    let mut out = Vec::new();
-    for heir in holder.map_or(&[][..], |h| g.heirs(h)) {
-        for member in g.members_named(*heir, g.name(symbol[0])) {
-            out.push(member);
-        }
-    }
+    let Some(holder) = holder else {
+        return Vec::new();
+    };
+    let mut out = g.implementing_members(holder, g.name(symbol[0]));
     out.sort_unstable();
     out.dedup();
     out
@@ -433,6 +431,7 @@ fn add_body(engine: &Engine, page: &mut Page, id: DefId) {
         return page.head(&def.signature);
     };
     // Credentials can span lines, so remove them before cutting any off.
+    let text = crate::secrets::redact(&text);
     let text = emit(&lines_of(&text, def.start_line, def.end_line));
     for (at, line) in (def.start_line..).zip(text.lines()) {
         // The number shows where to edit, and that the line is source.

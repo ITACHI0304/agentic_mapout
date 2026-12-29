@@ -198,7 +198,20 @@ pub(crate) fn syntax<'t>(
         Lang::C if header && (cpp || c::looks_like_cpp(&text)) => Lang::Cpp,
         other => other,
     };
-    let tree = parse(lang, &input, None);
+    // Flow annotations can cause the JS grammar to swallow whole functions.
+    // Try the compatible typed syntax for explicit Flow headers only. Keep
+    // JavaScript file identity for import resolution and language counts.
+    let flow = lang == Lang::JavaScript
+        && text.lines().take(20).any(|line| {
+            let line = line.trim_start();
+            (line.starts_with("//") || line.starts_with("/*") || line.starts_with('*'))
+                && line.split_whitespace().any(|word| word == "@flow")
+        });
+    let tree = if flow {
+        parse(Lang::Tsx, &input, None).or_else(|| parse(lang, &input, None))
+    } else {
+        parse(lang, &input, None)
+    };
     drop(input);
     (text, lang, tree)
 }

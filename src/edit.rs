@@ -194,6 +194,28 @@ pub(crate) fn find_edit(
         let (_, text) = last_source.as_ref().expect("source loaded above");
         let block = emit(&lines_of(text, span.first, span.last));
         if !page.line(&block) {
+            // An oversized test class otherwise consumes the remaining
+            // budget with a prefix and hides later tests and imports.
+            if compact
+                && merged.len() > 1
+                && file.lang == Lang::Python
+                && g.def(id).kind == crate::facts::Kind::Class
+                && (g.name(id).starts_with("Test") || g.name(id).ends_with("Tests"))
+            {
+                let methods: Vec<_> = g
+                    .members(id)
+                    .into_iter()
+                    .filter(|m| g.name(*m).starts_with("test"))
+                    .map(|m| format!("{}:{}", g.name(m), g.def(m).line))
+                    .collect();
+                if !methods.is_empty() && page.room() >= 128 {
+                    let omitted = page.list("test names (body omitted):", &methods, ", ", 1400);
+                    if omitted > 0 {
+                        page.note(format!("+{omitted} tests"));
+                    }
+                    continue;
+                }
+            }
             // Never cut a line mid-token. Redact the entire block before taking a prefix.
             let mut missing = block.lines().count();
             for line in block.lines() {
@@ -207,7 +229,7 @@ pub(crate) fn find_edit(
             break;
         }
     }
-    drop(last_source);
+
     if left > 0 {
         page.note(format!("{} omitted", count(left, "source block")));
     }
@@ -216,9 +238,9 @@ pub(crate) fn find_edit(
         cargo_hints(engine, &merged, &mut page);
     }
     if left == 0 && !partial && broad && pack {
-        supporting_lines(engine, &merged, &[], &mut page);
+        supporting_lines(engine, &merged, &[], &mut page, last_source);
     } else if left == 0 && !partial && seen.len() <= CONTEXT && page.room() >= 64 {
-        examples(engine, &merged, &seen, needle, &mut page, pack);
+        examples(engine, &merged, &seen, needle, &mut page, pack, last_source);
     } else if needle.is_some() {
         page.note("call search skipped".into());
     }
@@ -242,6 +264,7 @@ fn examples(
     needle: Option<&str>,
     page: &mut Page,
     pack: bool,
+    last_source: Option<(u32, String)>,
 ) {
     let g = engine.graph();
     let mut ids: Vec<_> = selected.iter().copied().collect();
@@ -301,7 +324,7 @@ fn examples(
     };
     let tests: Vec<_> = tests.into_iter().map(|(_, e)| e).collect();
     if pack {
-        supporting_lines(engine, spans, &tests, page);
+        supporting_lines(engine, spans, &tests, page, last_source);
     } else {
         page.list("sample tests:", &places(&tests), ", ", page.room().min(240));
     }
@@ -360,7 +383,13 @@ fn matching_lines(engine: &Engine, calls: &[Edge], needle: &str, page: &mut Page
 
 /// Only show lines outside requested definitions. Choose one call window per
 /// test file before imports, so import-heavy modules cannot crowd out tests.
-fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut Page) {
+fn supporting_lines(
+    engine: &Engine,
+    spans: &[Span],
+    tests: &[Edge],
+    page: &mut Page,
+    last_source: Option<(u32, String)>,
+) {
     let g = engine.graph();
     let covered = |file, line| {
         spans
@@ -403,11 +432,16 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
         if page.room() < 48 {
             break;
         }
-        let Some(text) = engine.current(file) else {
+        let raw;
+        let text = if let Some((_, safe)) = last_source.as_ref().filter(|(id, _)| *id == file) {
+            std::borrow::Cow::Borrowed(safe.as_str())
+        } else if let Some(source) = engine.current(file) {
+            raw = source;
+            crate::secrets::redact(&raw)
+        } else {
             page.note("imports unavailable".into());
             continue;
         };
-        let text = crate::secrets::redact(&text);
         let lang = g.file(file).lang;
         let mut imports = Vec::new();
         if matches!(lang, Lang::Go | Lang::Java) && page.room() > 128 {
@@ -684,7 +718,11 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
                 || line.starts_with("TEST(")
                 || line.starts_with("TEST_F(")
             {
-                let prefix = line.split(['{', ':']).next().unwrap_or_default().trim();
+                let prefix = if f.lang == Lang::Cpp {
+                    line.trim()
+                } else {
+                    line.split(['{', ':']).next().unwrap_or_default().trim()
+                };
                 current = (prefix.len() <= 120).then(|| format!("{} {prefix}", n + 1));
                 if fallback.len() < 3
                     && let Some(hint) = &current
@@ -792,6 +830,48 @@ fn compact_spans(
         })
         .map(|s| g.name(s.id))
         .collect();
+    // C++ TEST macros often have no indexed class. If the bare test
+    // name instead resolves to a Java binding, keep its location and
+    // reserve the body budget for the matching native test anchors.
+    let mut native_tests = FxHashSet::default();
+    if merged.iter().any(|s| g.file(s.id.file).lang == Lang::Java) {
+        for s in merged
+            .iter()
+            .filter(|s| g.file(s.id.file).lang == Lang::Cpp)
+        {
+            let path = std::path::Path::new(&g.file(s.id.file).path);
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let name = g.name(s.id);
+            if !stem.eq_ignore_ascii_case(name) {
+                continue;
+            }
+            let test = format!("{stem}_test");
+            if engine.files().iter().any(|f| {
+                let p = std::path::Path::new(&f.path);
+                f.skipped.is_none()
+                    && p.file_stem() == Some(test.as_ref())
+                    && matches!(
+                        p.extension().and_then(|s| s.to_str()),
+                        Some("cc" | "cpp" | "cxx")
+                    )
+            }) {
+                native_tests.insert(format!("{name}Test"));
+            }
+        }
+    }
+    // A field with the same short name as a requested C/C++ type
+    // belongs in the location list. Keep overloads and constructors.
+    let native_types: FxHashSet<_> = merged
+        .iter()
+        .filter(|s| {
+            matches!(g.file(s.id.file).lang, Lang::C | Lang::Cpp)
+                && g.def(s.id).kind.is_type()
+                && s.last > s.first
+        })
+        .map(|s| (g.file(s.id.file).lang, g.name(s.id)))
+        .collect();
     let mut alternatives = Vec::new();
     {
         let mut primary = std::collections::HashMap::new();
@@ -803,7 +883,17 @@ fn compact_spans(
             let secondary_go = lang == Lang::Go
                 && go_functions.contains(g.name(s.id))
                 && go_copy(&g.file(s.id.file).path);
-            if secondary_go || secondary_js || *primary.entry(g.name(s.id)).or_insert(lang) != lang
+            let def = g.def(s.id);
+            let local = def
+                .parent
+                .is_some_and(|parent| g.file(s.id.file).defs[parent as usize].kind.is_callable());
+            let secondary_native = native_types.contains(&(g.file(s.id.file).lang, g.name(s.id)))
+                && (local || def.kind == crate::facts::Kind::Field);
+            if secondary_native
+                || (lang == Lang::Java && native_tests.contains(g.name(s.id)))
+                || secondary_go
+                || secondary_js
+                || *primary.entry(g.name(s.id)).or_insert(lang) != lang
             {
                 alternatives.push(format!("{}:{}", shown(&g.file(s.id.file).path), s.first));
                 seen.remove(&s.id);
