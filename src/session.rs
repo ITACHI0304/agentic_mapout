@@ -16,9 +16,37 @@ const MAGIC: &[u8] = b"seen1\0";
 type Key = [u8; 32];
 type Span = (u32, u32);
 #[derive(Clone, Default)]
-struct Seen(Vec<(Key, Span)>);
+pub(crate) struct Seen(Vec<(Key, Span)>);
+
+fn key(engine: &Engine, session: &str, file: u32) -> Key {
+    let facts = engine.graph().file(file);
+    let mut hash = blake3::Hasher::new();
+    for part in [
+        engine.root().as_os_str().as_encoded_bytes(),
+        session.as_bytes(),
+        facts.path.as_bytes(),
+        &facts.hash,
+    ] {
+        hash.update(&(part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    *hash.finalize().as_bytes()
+}
 
 impl Seen {
+    pub(crate) fn missing(
+        &self,
+        engine: &Engine,
+        session: &str,
+        file: u32,
+        span: Span,
+    ) -> Vec<Span> {
+        self.gaps(key(engine, session, file), span)
+    }
+    pub(crate) fn record(&mut self, engine: &Engine, session: &str, file: u32, span: Span) {
+        self.0.push((key(engine, session, file), span));
+    }
+
     fn decode(bytes: &[u8]) -> Self {
         let Some(data) = bytes.strip_prefix(MAGIC) else {
             return Self::default();
@@ -81,6 +109,7 @@ pub(super) fn find(
     names: &[String],
     session: &str,
     limit: usize,
+    pack: bool,
 ) -> Result<String> {
     if session.trim().is_empty() || session.len() > 128 {
         bail!("use a unique session ID of 1 to 128 bytes")
@@ -89,7 +118,16 @@ pub(super) fn find(
     let prior =
         store::read_cache(&path, 24 * 1024).map_or_else(Seen::default, |b| Seen::decode(&b));
     // Refresh retries must not count the discarded attempt as delivered.
-    let (mut page, next) = engine.settled(|e| render(e, names, session, limit, prior.clone()))?;
+    let (mut page, next) = engine.settled(|e| {
+        if pack {
+            let mut next = prior.clone();
+            let page =
+                crate::edit::find_edit(e, names, None, limit, true, Some((session, &mut next)))?;
+            Ok((page, next))
+        } else {
+            render(e, names, session, limit, prior.clone())
+        }
+    })?;
     if next.0.len() > prior.0.len()
         && store::save_cache(engine.root(), &path, &next.encode()).is_err()
     {
@@ -211,17 +249,7 @@ fn render(
         };
         let safe = crate::secrets::redact(&text);
         let lines: Vec<_> = safe.lines().collect();
-        let mut hash = blake3::Hasher::new();
-        for part in [
-            engine.root().as_os_str().as_encoded_bytes(),
-            session.as_bytes(),
-            facts.path.as_bytes(),
-            &facts.hash,
-        ] {
-            hash.update(&(part.len() as u64).to_le_bytes());
-            hash.update(part);
-        }
-        let key = *hash.finalize().as_bytes();
+        let key = key(engine, session, file);
         let ranges = files.get_mut(&file).unwrap();
         ranges.sort_unstable();
         let mut merged: Vec<Span> = vec![];

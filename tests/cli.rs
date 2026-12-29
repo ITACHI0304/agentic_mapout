@@ -621,7 +621,7 @@ def check():
     );
     assert!(replies[0].to_string().contains("return token"));
     assert!(!replies[0].to_string().contains("1234567890"));
-    assert_eq!(replies[1]["result"]["isError"], true);
+    assert!(replies[1].to_string().contains("3 lines already shown"));
     let out = run(
         p.root(),
         &["read", "--session", "private-id", "demo.py:1-3"],
@@ -1174,7 +1174,22 @@ class TestCore:
         assert example()
 "
     ));
-    let out = run(p.root(), &["find", "--pack", "example", "TestCore"]);
+    let out = run(
+        p.root(),
+        &[
+            "find",
+            "--pack",
+            "--session",
+            "summary",
+            "example",
+            "TestCore",
+        ],
+    );
+    let follow = run(
+        p.root(),
+        &["find", "--session", "summary", "test_core.py:3-4"],
+    );
+    assert!(text(&follow.stdout).contains("assert True"));
     let s = text(&out.stdout);
     assert!(
         s.contains("test_last:") && s.contains("body omitted") && s.contains("return True"),
@@ -1201,4 +1216,80 @@ struct other {
         s.contains("int count") && s.contains("b.c:2") && !s.contains("int item"),
         "{s}"
     );
+}
+
+#[test]
+fn packed_session_shares_only_delivered_definition_lines() {
+    let p = project(
+        "=== store.py
+# before
+def load():
+    first = 100
+    middle = 200
+    return first + middle
+# after
+",
+    );
+    let query = |args: &[&str]| {
+        let reply = run(p.root(), args);
+        assert!(reply.status.success(), "{}", text(&reply.stderr));
+        text(&reply.stdout)
+    };
+    query(&["find", "--session", "s", "store.py:4-4"]);
+    let pack = query(&["find", "--pack", "--session", "s", "load"]);
+    assert!(
+        pack.contains("first = 100")
+            && pack.contains("return first + middle")
+            && !pack.contains("middle = 200"),
+        "{pack}"
+    );
+    let rest = query(&["find", "--session", "s", "store.py:1-6"]);
+    assert!(
+        rest.contains("# before") && rest.contains("# after") && !rest.contains("first = 100"),
+        "{rest}"
+    );
+    let repeat = query(&["find", "--pack", "--session", "s", "load"]);
+    assert!(
+        repeat.contains("4 lines already shown") && !repeat.contains("def load"),
+        "{repeat}"
+    );
+    assert!(query(&["find", "--pack", "--session", "other", "load"]).contains("middle = 200"));
+    std::fs::write(p.root().join("store.py"), "def load(): return 999\n").unwrap();
+    assert!(query(&["find", "--pack", "--session", "s", "load"]).contains("return 999"));
+}
+
+#[test]
+fn packed_session_resumes_a_truncated_body_without_losing_lines() {
+    let mut fixture = String::from("=== big.py\ndef calculate():\n");
+    for n in 0..60 {
+        fixture.push_str(&format!("    value_{n:02} = {n}\n"));
+    }
+    let p = project(&fixture);
+    let mut received = String::new();
+    for _ in 0..30 {
+        let reply = run(
+            p.root(),
+            &[
+                "find",
+                "--pack",
+                "--session",
+                "short",
+                "calculate",
+                "--limit",
+                "100",
+            ],
+        );
+        assert!(reply.status.success(), "{}", text(&reply.stderr));
+        received.push_str(&text(&reply.stdout));
+        if received.contains("value_59 =") {
+            break;
+        }
+    }
+    for n in 0..60 {
+        assert_eq!(
+            received.matches(&format!("value_{n:02} =")).count(),
+            1,
+            "{received}"
+        );
+    }
 }

@@ -21,7 +21,7 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "find",
-        description: "NAME Class.method path:line (spaces). nav: definitions, lines: regex. body, guesses, pack or session ID (path:1-20).",
+        description: "NAME Class.method path:line (spaces). nav, lines regex, body, guesses. Edit with pack + session ID. Reuse ID for path:1-20.",
         fields: &[
             ("name", "string"),
             ("body", "boolean"),
@@ -166,7 +166,7 @@ fn dispatch(req: &Value, tools: &mut impl Tools) -> Option<Value> {
                 "protocolVersion": version,
                 "serverInfo": {"name":"mapout","version":env!("CARGO_PKG_VERSION")},
                 "capabilities": {"tools":{}},
-                "instructions": "Each call checks current files. Uses without ? are proven. Skip grep when find says `complete list`. Budget is in tokens."
+                "instructions": "Checks current files. Uses without ? are proven. Stop at `complete list`. Budget in tokens."
             })
         }
         "ping" => json!({}),

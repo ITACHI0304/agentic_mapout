@@ -51,14 +51,11 @@ try {
 copyFileSync(join(root, 'LICENSE'), join(dir, 'LICENSE'))
 copyFileSync(join(root, 'npm/mapout.cjs'), join(dir, 'mapout.cjs'))
 const name = '@' + scope + '/mapout'
-writeFileSync(join(dir, 'README.md'), [
-  '# ' + name, '', 'Local code navigation for coding agents.', '',
-  'In a trusted project root run `npx -y ' + name + ' setup`, then restart your agent.',
-  'This installs a native program in .mapout/bin and updates project agent settings and instructions.',
-  'Supports macOS and Linux on x64 and arm64, and Windows x64.', ''
-].join('\n'))
+const readme = readFileSync(join(root, 'npm/README.md'), 'utf8')
+writeFileSync(join(dir, 'README.md'), readme.replaceAll('@itachi0304/mapout', name))
 writeFileSync(join(dir, 'package.json'), JSON.stringify({
-  name, version, description: 'Local code navigation for coding agents', license: 'MIT',
+  name, version, description: 'Local code maps, symbol search and change impact for coding agents and the terminal', license: 'MIT',
+  keywords: ['mcp', 'code-navigation', 'code-search', 'coding-agents', 'static-analysis'],
   bin: { mapout: 'mapout.cjs' }, files: ['mapout.cjs', 'native'],
   engines: { node: '>=18' }, publishConfig: { access: 'public' }
 }, null, 2))

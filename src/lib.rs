@@ -167,12 +167,14 @@ impl Engine {
         needle: Option<&str>,
         limit: usize,
     ) -> Result<String> {
-        self.settled(|engine| edit::find_edit(engine, names, needle, limit, false))
+        self.settled(|engine| edit::find_edit(engine, names, needle, limit, false, None))
+            .map(render::Page::finish)
     }
 
     /// Source with a bounded sample of imports and test context.
     pub fn find_pack(&mut self, names: &[String], limit: usize) -> Result<String> {
-        self.settled(|engine| edit::find_edit(engine, names, None, limit, true))
+        self.settled(|engine| edit::find_edit(engine, names, None, limit, true, None))
+            .map(render::Page::finish)
     }
 
     /// Return only source lines not yet delivered for this session and file version.
@@ -182,7 +184,17 @@ impl Engine {
         session: &str,
         limit: usize,
     ) -> Result<String> {
-        session::find(self, names, session, limit)
+        session::find(self, names, session, limit, false)
+    }
+
+    /// Include packed edit context and share delivered definitions with session reads.
+    pub fn find_pack_session(
+        &mut self,
+        names: &[String],
+        session: &str,
+        limit: usize,
+    ) -> Result<String> {
+        session::find(self, names, session, limit, true)
     }
 
     /// The same for scripts: an object for one name, a list for several.
@@ -284,13 +296,15 @@ impl Engine {
                     );
                 }
                 if let Some(session) = text("session") {
-                    if is_set("pack") || is_set("body") || is_set("guesses") {
-                        bail!("session cannot be combined with pack, body or guesses");
+                    if is_set("body") || is_set("guesses") {
+                        bail!("session cannot be combined with body or guesses");
                     }
-                    return self.find_session(
+                    return session::find(
+                        self,
                         &[text("name").unwrap_or("").to_owned()],
                         session,
                         budget(PACK_LIMIT),
+                        is_set("pack"),
                     );
                 }
                 if is_set("pack") {

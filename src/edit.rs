@@ -29,7 +29,8 @@ pub(crate) fn find_edit(
     needle: Option<&str>,
     limit: usize,
     pack: bool,
-) -> Result<String> {
+    mut history: Option<(&str, &mut crate::session::Seen)>,
+) -> Result<Page> {
     if needle.is_some_and(|s| s.trim().is_empty() || s.contains(['\n', '\r'])) {
         bail!("--match needs non-empty single-line text");
     }
@@ -158,6 +159,41 @@ pub(crate) fn find_edit(
     } else {
         Vec::new()
     };
+    // Resolve and compact whole definitions before subtracting delivered
+    // ranges. Never record context hints or a class represented by names only.
+    if let Some((session, prior)) = history.as_ref() {
+        let mut gaps = Vec::new();
+        let mut skipped = 0u64;
+        for span in &merged {
+            if gaps.len() > BLOCKS {
+                break;
+            }
+            let missing = prior.missing(engine, session, span.id.file, (span.first, span.last));
+            skipped += u64::from(span.last.saturating_sub(span.first)) + 1
+                - missing
+                    .iter()
+                    .map(|(a, b)| u64::from(b - a) + 1)
+                    .sum::<u64>();
+            for (first, last) in missing {
+                gaps.push(Span {
+                    id: span.id,
+                    first,
+                    last,
+                    priority: span.priority,
+                });
+            }
+        }
+        if skipped > 0 {
+            page.note(format!("{} already shown", count(skipped as usize, "line")));
+        }
+        if gaps.is_empty() {
+            if let Some(problem) = problems.first() {
+                page.note(format!("{} unresolved: {problem}", problems.len()));
+            }
+            return Ok(page);
+        }
+        merged = gaps;
+    }
     let mut left = merged.len();
     let mut partial = false;
     // Adjacent methods share one validated, redacted source snapshot.
@@ -224,9 +260,23 @@ pub(crate) fn find_edit(
                 }
                 missing -= 1;
             }
+            let delivered = block.lines().count() - missing;
+            if delivered > 0
+                && let Some((session, prior)) = history.as_mut()
+            {
+                prior.record(
+                    engine,
+                    session,
+                    id.file,
+                    (span.first, span.first + delivered as u32 - 1),
+                );
+            }
             partial = true;
             page.note(format!("{} omitted", count(missing, "line")));
             break;
+        }
+        if let Some((session, prior)) = history.as_mut() {
+            prior.record(engine, session, id.file, (span.first, span.last));
         }
     }
 
@@ -253,7 +303,7 @@ pub(crate) fn find_edit(
     if !problems.is_empty() {
         page.note(format!("{} unresolved: {}", problems.len(), problems[0]));
     }
-    Ok(page.finish())
+    Ok(page)
 }
 
 /// Keep every selected definition, even when its source overlaps a larger block.

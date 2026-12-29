@@ -1,6 +1,6 @@
-# mapout
+# Mapout
 
-mapout builds a local map of your code for you and your coding agent. Find a definition, see which callers depend on it and read example tests without opening every file. Each query checks the index against your working tree.
+Mapout builds a local map of your code for you and your coding agent. Find a definition, see which callers depend on it and read example tests without opening every file. Each query checks the index against your working tree.
 
 ```
 $ mapout find Store.get
@@ -14,19 +14,39 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. All eight languages have two rounds of coding trials on the published 0.1.0 package. Results for one language may not carry over to another.
+CLI queries run locally and exit when complete. Your agent can keep an MCP server running between calls. Mapout supports **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. All eight languages have two rounds of coding trials on the published 0.1.0 package. Results for one language may not carry over to another.
+
+[Install](#one-time-setup) · [Agent workflows](#what-the-agent-sees) · [Command reference](#commands) · [Privacy](#your-files-and-secrets) · [Memory](#disk-and-memory) · [Benchmarks](#results)
 
 ## One-time setup
 
 Run this once from the root of a trusted project with Node.js 18+ and npm installed.
 
 ```sh
-npx -y @itachi0304/mapout setup
+npx -y @itachi0304/mapout@latest setup
 ```
 
-[Mapout on npm](https://www.npmjs.com/package/@itachi0304/mapout) includes native binaries for macOS and Linux on ARM64 and x64, plus Windows x64. No Rust toolchain, GitHub access or npm login is needed. To pin the first release, use `npx -y @itachi0304/mapout@0.1.0 setup`.
+[Mapout on npm](https://www.npmjs.com/package/@itachi0304/mapout) includes native binaries for macOS and Linux on ARM64 and x64, plus Windows x64. No Rust toolchain, GitHub access or npm login is needed. To pin this release, use `npx -y @itachi0304/mapout@0.1.2 setup`.
 
 Setup installs the matching executable in `.mapout/bin/` and configures your agents. It leaves the application’s package manifest alone. Reopen your agent and approve project trust or the MCP server if prompted. Ask it to **map the project, show where a method is called and identify tests affected by a change**. The first query builds the index. The installed executable works independently of Node and npm’s cache.
+
+### Verify your installation
+
+In macOS or Linux, run these commands from the project root.
+
+```sh
+./.mapout/bin/mapout --version
+./.mapout/bin/mapout map --limit 400
+```
+
+On Windows, use PowerShell.
+
+```powershell
+.\.mapout\bin\mapout.exe --version
+.\.mapout\bin\mapout.exe map --limit 400
+```
+
+Expect a version number and a ranked outline of your project. Setup leaves your PATH unchanged. The examples below use `mapout` as shorthand for the local executable. To try the outline without configuring agents, run `npx -y @itachi0304/mapout@latest map --limit 400`.
 
 To upgrade, close active Mapout servers, move your previous executable aside and repeat setup. Setup refuses to overwrite a different executable.
 
@@ -70,12 +90,28 @@ On Windows use `.\.mapout\bin\mapout.exe`. The [Unix](install.sh) and [PowerShel
 
 Setup writes project-local MCP settings for Codex, Claude Code, Cursor and Antigravity, plus Gemini CLI when `.gemini/` exists. It adds a short instruction block to `AGENTS.md` and `CLAUDE.md`. Review the files flagged as machine-specific before committing. The index is local. Source returned to your agent is subject to that agent's data-handling settings.
 
+### Pick a starting point
+
+| Task | First request | Follow-up |
+|---|---|---|
+| Explore an unfamiliar repository | `map` with `{"budget":400}` | Outline the relevant file with `map` and a `path` |
+| Locate an implementation | `find` with `{"name":"Store.get","nav":true}` | Add `lines` with a regex to inspect just the relevant lines |
+| Make a multi-symbol edit | `find` with `{"name":"Store.get Store.save","pack":true,"session":"store-42"}` | Read missing ranges with the same session ID |
+| Assess a change | `impact` with `{"name":"Store.get"}` | After editing, call `impact` with `{}` in Git and run the relevant tests |
+| Discover application boundaries | `surface` with `{}` | Inspect the handler by name with `find` |
+
+Try this prompt with names from your own repository.
+
+> Use Mapout to check who calls Store.get before changing its return type. Read Store.get and Store.save together. Show which callers are uncertain, update the tests and run the affected suite. Only request source you still need.
+
+If the agent cannot see the four MCP tools, verify the terminal commands above, open the same project root and check the client's trust and server settings. Run the local executable with `init` after moving the checkout. Review `git status --short` before sharing changes. The [npm guide](npm/README.md) also covers one-off use and removal.
+
 For definition locations, MCP `find` accepts `{"name":"Store.get Store.save","nav":true}`. To include matching numbered lines in those definitions, use `{"name":"Store.get Store.save","lines":"return|throw"}`. The regex implies navigation mode. Either request can start without loading the reference graph.
 
 For an edit spanning several symbols, start with one packed read. For example, `mapout find --pack Slice PinnableSlice` returns both implementations together. Check the omitted counts and read only the missing ranges. MCP `find` accepts `{"name":"Store.get Store.save","pack":true}`. For overlapping reads, use a unique session ID per task. In this example the second read excludes any lines already returned from the same file version.
 
 ```json
-{"name":"LRUCache.TotalCharge","session":"cache-review-47"}
+{"name":"LRUCache.TotalCharge","pack":true,"session":"cache-review-47"}
 ```
 ```json
 {"name":"util/cache.cc:150-190","session":"cache-review-47"}
@@ -85,12 +121,12 @@ The CLI equivalent uses the local executable. The map is a ranked text outline.
 
 ```sh
 .mapout/bin/mapout map --limit 400
-.mapout/bin/mapout find --session cache-review-47 LRUCache.TotalCharge
+.mapout/bin/mapout find --pack --session cache-review-47 LRUCache.TotalCharge
 .mapout/bin/mapout find --session cache-review-47 util/cache.cc:150-190
 .mapout/bin/mapout impact LRUCache.TotalCharge
 ```
 
-Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files. The examples below abbreviate the executable path as `mapout`.
+Starting in 0.1.2, add `--session ID` to `--pack` to track the definition lines delivered by the pack. Sample imports, tests and call hints can recur. For explicit ranges, use the same ID without `--pack`. Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files. The examples below abbreviate the executable path as `mapout`.
 
 `mapout remove --dry-run` previews cleanup. `mapout remove` removes managed configuration, the index and session history. The installed program stays in place.
 
@@ -146,7 +182,7 @@ For a caller migration, use `--match` when you know the spelling of the old argu
 
 mapout follows imports, scopes, classes and the types it can work out, so it can tell `store.get()` from `cache.get()`. A use through a second name (`D = Distance`) counts too. When it cannot tell, it says so: those uses are counted apart from the certain ones and marked `?` where they are listed. It does not run a compiler, so code that decides at run time what to call will show up as possible uses, or not at all.
 
-For Python, JavaScript and TypeScript, `complete list` means that every place where the name appears in code is accounted for, so there is no need to search again. mapout never says this for the other languages.
+For Python, JavaScript and TypeScript, `complete list` means that occurrences of the name in indexed code were accounted for. Runtime dispatch and skipped files still require judgment. mapout never says this for the other languages.
 
 ## Your files and secrets
 
@@ -188,6 +224,12 @@ Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find 
 
 ## Results
 
+### How much context does a shared session save?
+
+In 0.1.2 we tested a packed definition followed by a deliberately overlapping 20-line request in each of eight repositories. Across all eight, the follow-ups returned **1,456 bytes instead of 5,502** when they shared a session. Combined output fell **15.0%** including the initial reads. The first responses were identical, and every requested nonblank line appeared in the combined responses. This measures CLI output volume. Actual model token savings depend on how the agent reads code.
+
+[Reproduce the overlap checks](bench/agent/session_overlap.py) · [Per-repository output sizes](bench/agent/session-overlap.csv)
+
 ### Eight-language npm benchmark
 
 We installed `@itachi0304/mapout@0.1.0` from npm and ran two fresh Astra 6.3 medium rounds on ripgrep, RocksDB, CPython, VS Code, React, Redis, Go and Lucene. Every tool passed all 16 focused edit checks.
@@ -204,7 +246,8 @@ Mapout used **8.3% fewer total tokens than CodeGraph and 0.6% more than grep**. 
 
 [Per-language results, memory measurements, methodology and raw data](bench/RESULTS.md#public-npm-package-across-eight-languages)
 
-### Earlier coding trials
+<details>
+<summary>Earlier coding trials and multi-file edits</summary>
 
 **Go and Java speed tests.** In three fresh Astra 6.3 medium rounds on Go diff and Lucene BitUtil, Mapout used **11.9% fewer total tokens than grep and 12.6% fewer than CodeGraph**. All 18 edits passed the focused checks. The mean times were close, and CodeGraph was fastest on Java.
 
@@ -297,6 +340,8 @@ On LevelDB the follow-up still used more total tokens than either control. The e
 In a separate test of 182 symbols, mapout had the highest mean per-symbol F1 on each project. Exact references can still miss callers. On Hono they recovered 40.6% of reference lines, compared with 94.8% for plain search. Check possible uses and search text before a broad migration.
 
 [Results and limitations](bench/RESULTS.md) · [Three-way measurements](bench/agent/session.csv) · [Follow-up](bench/agent/adaptive.csv) · [Reproduce the experiment](bench/agent/THREE_WAY.md)
+
+</details>
 
 ## Development
 

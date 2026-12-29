@@ -50,8 +50,9 @@ enum Command {
         /// Include only numbered lines matching this regular expression inside definitions
         #[arg(long, requires = "nav", conflicts_with = "body", value_name = "REGEX")]
         lines: Option<String>,
-        /// Show new source only for names and path:LO-HI ranges. Use a unique ID per task.
-        #[arg(long, value_name="ID", conflicts_with_all=["pack","edit","body","guesses","json"])]
+        /// Skip previously returned source. Use one ID per task. Combine with --pack
+        /// for definitions, then omit --pack to read path:LO-HI ranges.
+        #[arg(long, value_name="ID", conflicts_with_all=["edit","body","guesses","json"])]
         session: Option<String>,
         /// Show non-test call lines containing this literal text (single line only)
         #[arg(long = "match", requires = "edit", value_name = "TEXT")]
@@ -151,6 +152,13 @@ fn run(cli: Cli) -> Result<String> {
             lines.as_deref(),
             limit.limit.unwrap_or(800),
         ),
+        Command::Find {
+            names,
+            session: Some(id),
+            pack: true,
+            limit,
+            ..
+        } => engine.find_pack_session(&names, &id, limit.limit.unwrap_or(mapout::PACK_LIMIT)),
         Command::Find {
             names,
             session: Some(id),
