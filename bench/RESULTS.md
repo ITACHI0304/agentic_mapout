@@ -2,6 +2,71 @@
 
 Measured on 27–29 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Four more languages
+
+[36 fresh sessions](agent/multilang.csv) on 29 December 2026. Totals include input and output. Subtracting cached input gives a separate measure of new tokens. Neither column estimates the cost of a subscription. Elapsed time includes editing and validation and excludes indexing and independent grading.
+
+| Tool | Total tokens | Without cached input | Calls | Mean elapsed | Checks passed |
+|---|---:|---:|---:|---:|---:|
+| Mapout | 982,447 | 112,433 | 63 | 67.67 s | 12/12 |
+| Grep and rg | 1,034,478 | 120,982 | 63 | 66.06 s | 12/12 |
+| CodeGraph | 967,039 | 132,504 | 55 | 65.76 s | 12/12 |
+
+Each cell below gives total tokens across three sessions and mean seconds per session.
+
+| Language and repository | Mapout | Grep and rg | CodeGraph |
+|---|---:|---:|---:|
+| JavaScript · React | 241,571 / 62.86 | 292,568 / 64.54 | 265,937 / 62.97 |
+| C · Redis | 203,721 / 65.23 | 207,567 / 62.16 | 226,279 / 64.56 |
+| Go · Go | 244,761 / 69.24 | 210,231 / 65.42 | 242,349 / 65.68 |
+| Java · Lucene | 292,394 / 73.36 | 324,112 / 72.13 | 232,474 / 69.83 |
+
+Mapout returned 77,680 command output bytes across the sessions, compared with 116,147 for grep and 150,150 for CodeGraph. Smaller outputs did not consistently reduce accumulated input. On Go, Mapout took 15 calls against 12 for grep and 13 for CodeGraph. Across just rounds two and three, after fixing the JDK prompt, totals were 602,641 for Mapout, 594,922 for grep and 618,083 for CodeGraph. The ranking depends on the sample.
+
+### What the sessions measured
+
+Each of three rounds used new checkouts and new Astra 6.3 medium sessions for every tool. The three arms ran concurrently, pairing React with Redis and Lucene with Go. Mapout and CodeGraph 1.6.7 had prebuilt indexes. Shell searches were allowed. The agent had to invoke the assigned tool. The grader checks command text, which cannot by itself establish how much a tool contributed. A batch of six attempts interrupted by the allowance limit was replaced in full with clean runs. The table counts completed runs only.
+
+The tasks covered comment chains in React, in-place range moves in Redis, diff context boundaries in Go and variable-width bit operations in Lucene. [Independent checks](agent/checks/) ran outside the agent sessions against each edit, alongside `git diff --check`. These checks cover selected behaviors, not full upstream suites, documentation or every implementation constraint. One task per language limits generalization.
+
+Round one hit the macOS Java launcher on all three Lucene arms. Later prompts explicitly used the JDK under `JAVA_HOME`. All rounds are included. The agent build stayed fixed while the final Java class selection and a C++ test hint correction were made. The following CLI measurements include those changes.
+
+### Warm CLI measurements
+
+[Five runs per query](agent/multilang-native.csv) after one warm-up, comparing release builds on separate indexes against c45cc9e. Each row reports median elapsed time, median peak process RSS and combined output bytes. Timing overlapped other work on the Mac. Small differences may be noise.
+
+| Packed query | Tracked files | Time before → after | MiB before → after | Bytes before → after |
+|---|---:|---:|---:|---:|
+| React | 7,353 | 34.3 → 35.2 ms | 54.7 → 54.9 | 756 → 834 |
+| Redis | 1,963 | 19.5 → 19.9 ms | 30.2 → 30.3 | 997 → 997 |
+| Go | 16,825 | 188.8 → 76.0 ms | 169.9 → 147.0 | 7,628 → 4,031 |
+| Lucene | 7,707 | 45.4 → 48.2 ms | 73.2 → 74.8 | 7,658 → 2,578 |
+
+For Lucene, asking for the class and methods together previously omitted the requested method ranges. The revised pack includes all three methods. React adds a CommonJS export line. All final probes returned the expected source location on every repetition. Source locations alone do not establish edit correctness.
+
+Four additional repositories had Mapout-only navigation probes. Median times were 14.1 ms on Git (4,882 files), 147.8 ms on Node.js (58,413), 81.3 ms on Kubernetes (32,133) and 327.5 ms on Elasticsearch (54,468). There were no agent or competitor trials on these four.
+
+### Reproduce the four-language comparison
+
+Use [the exact revisions and prompts](agent/multilang.py) for facebook/react, redis/redis, golang/go and apache/lucene. Prepare clean independent copies at `$ROOT/jobs/{1,2,3}/PROJECT-ARM` with arms `mapout`, `grep` and `codegraph`. In the respective graph copies run `mapout map --limit 50` or `codegraph init -y --local-only` and locally exclude index files from Git status. Use an empty private logs directory. Put Node, Clang, Go and JDK 21 binaries on PATH. Set MAPOUT and CG to absolute binary paths. This Bash example uses the current build and corrected Java prompt for every round and consumes ChatGPT allowance.
+
+```sh
+mkdir -p "$ROOT/logs"
+for n in 1 2 3; do
+  for pair in "react redis" "lucene go"; do
+    for t in $pair; do
+      python3.13 bench/agent/coding.py --project "$t" --root "$ROOT/jobs/$n" \
+        --out "$ROOT/logs/$n-$t" --mapout "$MAPOUT" --codegraph "$CG" \
+        --use-chatgpt-allowance > "$ROOT/logs/$n-$t.csv" &
+    done
+    wait
+  done
+done
+python3.13 bench/agent/grade_multilang.py "$ROOT"
+```
+
+For [native probes](agent/multilang_probe.py), place all eight pinned repositories in `$ROOT/repos` and separate copies of the four coding repositories under `$ROOT/base` and `$ROOT/new`. Run `python3.13 bench/agent/multilang_probe.py "$ROOT" --before "$OLD" --after "$MAPOUT"` with the two release binaries.
+
 ## Fresh Rust controls
 
 On 29 December 2026 we ran two sets of three rounds of the ripgrep ByteSet task with Astra 6.3 medium. Each round launched three fresh sessions together on separate clean copies of the same commit. No controls were reused. Mapout and CodeGraph started with prebuilt indexes. Each arm used its assigned tool and could run shell searches. All received the same instruction to format changed Rust sources before validation, since the earlier sessions often ran checks twice after formatting failures. This changes the workflow relative to previous rounds.

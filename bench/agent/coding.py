@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import multilang
 from large import PINS as BASE_PINS
 
 import bench
@@ -74,6 +75,7 @@ def main():
     p.add_argument(
         "--rust-only", action="store_true", help="Run all three arms on Rust only"
     )
+    p.add_argument("--project", choices=multilang.TASKS)
     a = p.parse_args()
     if a.rust_only and a.rust_followup:
         p.error("--rust-only requires fresh controls")
@@ -81,7 +83,19 @@ def main():
         a.rust_ts = True
     if a.rust_followup:
         a.rust_ts = True
-    if sum([a.batch_edits, a.full_graph, a.grouped, a.compact, a.rust_ts]) > 1:
+    if (
+        sum(
+            [
+                a.batch_edits,
+                a.full_graph,
+                a.grouped,
+                a.compact,
+                a.rust_ts,
+                bool(a.project),
+            ]
+        )
+        > 1
+    ):
         p.error("choose one workflow")
     tasks = {**EXTRA, **TASKS} if a.extended else TASKS
     if a.rust_ts:
@@ -91,6 +105,11 @@ def main():
         HINT["mapout"] = (
             "Use preindexed mapout find --pack NAME... in one read for all target symbols. "
             "Includes adjacent Rust impls, TS overloads and test hints. Read gaps only."
+        )
+    if a.project:
+        tasks = {a.project: multilang.TASKS[a.project]}
+        HINT["mapout"] = (
+            "Use preindexed mapout find --pack NAME... once for existing target symbols. Read only gaps."
         )
     if a.full_graph:
         HINT["mapout"] = (
@@ -111,8 +130,11 @@ def main():
             "Use preindexed mapout. Edit: `mapout find --pack NAME...` first. Read gaps only, no whole files. "
             "One patch per task. Batch checks in auto-cleaned temp dirs."
         )
-    if a.out.is_relative_to(a.root) or a.out.is_relative_to(
-        Path(__file__).resolve().parents[2]
+    repo = Path(__file__).resolve().parents[2]
+    private_logs = repo / ".mapout" / "large-bench" / "logs"
+    if a.out.is_relative_to(a.root) or (
+        a.out.is_relative_to(repo)
+        and not (a.project and a.out.is_relative_to(private_logs))
     ):
         p.error("use external logs")
     a.out.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -128,11 +150,22 @@ def main():
         root = a.root / f"{t}-{arm}"
         if sp.check_output(
             ["git", "rev-parse", "HEAD"], cwd=root, text=True
-        ).strip() != PINS[t] or sp.check_output(
+        ).strip() != (multilang.PINS if a.project else PINS)[t] or sp.check_output(
             ["git", "status", "--porcelain"], cwd=root
         ):
             raise ValueError(root.name)
         child = env.copy()
+        if a.project and t in ("go", "lucene"):
+            tool = "go" if t == "go" else "javac"
+            child["PATH"] = (
+                str(Path(shutil.which(tool)).parent) + os.pathsep + child["PATH"]
+            )
+            if t == "lucene":
+                child["JAVA_HOME"] = str(Path(shutil.which(tool)).parent.parent)
+            if t == "go":
+                child.update(
+                    GOTOOLCHAIN="local", GOPROXY="off", GOCACHE=str(root / ".cache-go")
+                )
         if t == "ripgrep":
             child["MEMCHR"] = os.environ["MEMCHR"]
             child["PATH"] = (
@@ -159,10 +192,15 @@ def main():
             "--effort",
             "medium",
             tasks[t]
+            + (
+                " Use $JAVA_HOME/bin/javac and $JAVA_HOME/bin/java explicitly."
+                if t == "lucene"
+                else ""
+            )
             + COMMON
             + (
                 "Prefer one patch and batch checks in auto-cleaned temp dirs. "
-                if a.rust_ts
+                if a.rust_ts or a.project
                 else ""
             )
             + (

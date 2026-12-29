@@ -14,7 +14,7 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Rust and TypeScript have repeated coding trials. Python and C++ have smaller coding comparisons. JavaScript, C, Go and Java still need comparable repeated coding trials. Results for one language may not carry over to another.
+It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Rust, TypeScript, JavaScript, C, Go and Java have repeated coding trials. Python and C++ have smaller coding comparisons. Results for one language may not carry over to another.
 
 ## One-time setup
 
@@ -106,6 +106,9 @@ Useful options:
 - `find --pack` batches definitions, up to two test excerpts and sample imports from up to four source files. The default budget is 2,200 estimated tokens. Narrow the query if a block is omitted. Possible tests are filename matches, separate from verified call sites.
   - Rust includes nearby implementation blocks within 140 lines of the declaration. A tuple wrapper can include its backing type. Cargo hints show dependency names, test discovery settings and test module locations.
   - For bare JavaScript and TypeScript names, functions under `src/` take priority over methods and copies outside `src/`. Use `path:line` to request an alternative.
+  - Go includes grouped imports and favors source functions over same-name matches in fixtures, generated directories and vendored code. Use `path:line` for an alternative.
+  - When a Java class and specific methods are requested by name together, a large class may appear as a location so the methods fit.
+  - Test hints include Go `_test.go`, Java `TestFoo.java` and `FooTest.java`, and C `test_foo.c` and `foo_test.c`.
   - Matching C++ forward declarations are folded when a body is available.
 - `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
 - `find --edit --match 'old=True' save` includes lines containing that literal text at resolved non-test calls to `save`.
@@ -167,6 +170,16 @@ Median warm reference lookups on Apple silicon, compared with 731bd96. Mixed MCP
 Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code. [Native probes and 30-request memory samples](bench/RESULTS.md#native-process-measurements)
 
 ## Results
+
+**JavaScript, C, Go and Java.** Three fresh Astra 6.3 medium rounds per task produced 36 edits across React, Redis, Go and Lucene. Every edit passed focused checks. Mapout used 5.0% fewer total tokens than grep and 1.6% more than CodeGraph. It used the fewest tokens after subtracting cached input and averaged about two seconds longer per session.
+
+| Tool | Total tokens | Without cached input | Calls | Mean elapsed | Checks passed |
+|---|---:|---:|---:|---:|---:|
+| Mapout | 982,447 | 112,433 | 63 | 67.67 s | 12/12 |
+| Grep and rg | 1,034,478 | 120,982 | 63 | 66.06 s | 12/12 |
+| CodeGraph | 967,039 | 132,504 | 55 | 65.76 s | 12/12 |
+
+Mapout used the fewest total tokens on React and Redis. Grep led on Go and CodeGraph on Lucene. All three tools had Java setup trouble in round one. A later Java pack change cut the measured lookup from 7,658 to 2,578 bytes and kept all three requested methods in view. Its effect on agent tokens remains unmeasured. [Per-language results, caveats and reproduction](bench/RESULTS.md#four-more-languages)
 
 **Rust on ripgrep.** Three fresh Astra 6.3 medium rounds compared the final build with new grep and CodeGraph sessions each time. All nine edits passed the focused checks. Mapout used 15.3% fewer total tokens than grep and 15.0% fewer total tokens than CodeGraph.
 

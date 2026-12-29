@@ -97,6 +97,41 @@ pub(crate) fn find_edit(
     if pack {
         rust_bodies(engine, &mut spans);
     }
+    // A large Java owner can consume the entire budget before any of the
+    // explicitly requested methods. Keep its location and render members.
+    if compact {
+        let owners: FxHashSet<_> = spans
+            .iter()
+            .filter_map(|s| {
+                let d = g.def(s.id);
+                (g.file(s.id.file).lang == Lang::Java && d.kind == crate::facts::Kind::Method)
+                    .then_some(DefId {
+                        file: s.id.file,
+                        def: d.parent?,
+                    })
+            })
+            .collect();
+        spans.retain(|s| {
+            if owners.contains(&s.id)
+                && g.def(s.id).kind == crate::facts::Kind::Class
+                && s.last.saturating_sub(s.first) as usize > limit / 20
+            {
+                let f = g.file(s.id.file);
+                if !page.line(&format!(
+                    "{}:{}-{}  {} (selected members only)",
+                    shown(&f.path),
+                    s.first,
+                    s.last,
+                    title(f, s.id.def)
+                )) {
+                    page.note("class location omitted".into());
+                }
+                seen.remove(&s.id);
+                return false;
+            }
+            true
+        });
+    }
     spans.sort_by_key(|s| (s.id.file, s.first, Reverse(s.last)));
     // A class and a requested method, or multiple names on one line, share text.
     let mut merged: Vec<Span> = Vec::new();
@@ -366,9 +401,20 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
             continue;
         };
         let text = crate::secrets::redact(&text);
+        let lang = g.file(file).lang;
         let mut imports = Vec::new();
+        let mut go_group = false;
         for (idx, line) in text.lines().take(48).enumerate() {
             let n = idx as u32 + 1;
+            let grouped = go_group;
+            if lang == Lang::Go {
+                if line.trim() == "import (" {
+                    go_group = true;
+                }
+                if line.trim() == ")" {
+                    go_group = false;
+                }
+            }
             if covered(file, n)
                 || tests
                     .iter()
@@ -376,9 +422,11 @@ fn supporting_lines(engine: &Engine, spans: &[Span], tests: &[Edge], page: &mut 
             {
                 continue;
             }
-            if ["from ", "import ", "use ", "#include ", "#!["]
-                .iter()
-                .any(|p| line.starts_with(p))
+            if (grouped && (line.contains('"') || line.trim() == ")"))
+                || (lang == Lang::JavaScript && line.starts_with("module.exports = "))
+                || ["from ", "import ", "use ", "#include ", "#!["]
+                    .iter()
+                    .any(|p| line.starts_with(p))
             {
                 imports.push(format!("{n} {line}"));
             }
@@ -401,6 +449,17 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
             continue;
         };
         match file.lang {
+            Lang::Go => {
+                names.insert(format!("{stem}_test.go"));
+            }
+            Lang::Java => {
+                names.insert(format!("Test{stem}.java"));
+                names.insert(format!("{stem}Test.java"));
+            }
+            Lang::C => {
+                names.insert(format!("{stem}_test.c"));
+                names.insert(format!("test_{stem}.c"));
+            }
             Lang::Cpp => {
                 for ext in ["cc", "cpp", "cxx"] {
                     names.insert(format!("{stem}_test.{ext}"));
@@ -436,12 +495,20 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
             continue;
         };
         let text = crate::secrets::redact(&text);
-        if f.lang.family() == Lang::JavaScript {
+        if matches!(
+            f.lang,
+            Lang::JavaScript | Lang::TypeScript | Lang::Tsx | Lang::Java | Lang::Go | Lang::C
+        ) {
             let hints: Vec<_> = text
                 .lines()
                 .enumerate()
                 .filter(|(_, l)| {
-                    l.starts_with("import ")
+                    l.starts_with("func Test")
+                        || l.trim_start().starts_with("public void test")
+                        || l.starts_with("public class ")
+                        || l.starts_with("void test")
+                        || l.starts_with("int test")
+                        || (f.lang.family() == Lang::JavaScript && l.starts_with("import "))
                         || l.starts_with("suite(")
                         || l.starts_with("describe(")
                 })
@@ -557,6 +624,24 @@ fn compact_spans(
             primary_js.insert(g.name(s.id));
         }
     }
+    // Keep distinct Go packages available by location when a bare name
+    // matches a source function and generated copies or compiler fixtures.
+    let go_copy = |path: &str| {
+        path.starts_with("test/")
+            || path
+                .split('/')
+                .any(|part| matches!(part, "_gen" | "testdata" | "vendor"))
+    };
+    let go_functions: FxHashSet<_> = merged
+        .iter()
+        .filter(|s| {
+            let f = g.file(s.id.file);
+            f.lang == Lang::Go
+                && !go_copy(&f.path)
+                && g.def(s.id).kind == crate::facts::Kind::Function
+        })
+        .map(|s| g.name(s.id))
+        .collect();
     let mut alternatives = Vec::new();
     {
         let mut primary = std::collections::HashMap::new();
@@ -565,7 +650,11 @@ fn compact_spans(
             let secondary_js = lang == Lang::JavaScript
                 && primary_js.contains(g.name(s.id))
                 && (g.def(s.id).parent.is_some() || !g.file(s.id.file).path.starts_with("src/"));
-            if secondary_js || *primary.entry(g.name(s.id)).or_insert(lang) != lang {
+            let secondary_go = lang == Lang::Go
+                && go_functions.contains(g.name(s.id))
+                && go_copy(&g.file(s.id.file).path);
+            if secondary_go || secondary_js || *primary.entry(g.name(s.id)).or_insert(lang) != lang
+            {
                 alternatives.push(format!("{}:{}", shown(&g.file(s.id.file).path), s.first));
                 seen.remove(&s.id);
                 return false;

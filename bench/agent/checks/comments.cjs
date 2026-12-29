@@ -1,0 +1,21 @@
+const assert = require('node:assert/strict');
+const get = require(process.argv[2]);
+const comment = (a,b=a) => ({loc:{start:{line:a},end:{line:b}}});
+const path = (line, comments) => ({node:comment(line),hub:{file:{ast:{comments}}}});
+const a=comment(1,2), b=comment(4), c=comment(5,7);
+const inputs=Object.freeze([a, null, {}, b,c,comment(8,9),comment(12)]);
+const p=path(8,inputs);
+assert.deepEqual(get(p),[b,c]);
+assert.deepEqual(get(p,1),[a,b,c]);
+assert.deepEqual(get(path(9,[a,b,c]),1),[a,b,c]);
+assert.deepEqual(get({node:{}}),[]);
+assert.deepEqual(get(path(5,undefined)),[]);
+const leading = Object.freeze([]);
+const babel = {node:{leadingComments:leading}};
+assert.equal(get(babel),leading);
+for (const n of [-1,1.5,Infinity,NaN,'1',null,Number.MAX_SAFE_INTEGER+1])
+  assert.throws(()=>get(babel,n),RangeError);
+const large=Array.from({length:20000},(_,i)=>comment(i+1));
+const answer=get(path(20001,large));
+assert.equal(answer.length,large.length);
+assert.ok(large.every((v,i)=>v===answer[i]));

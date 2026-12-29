@@ -916,3 +916,74 @@ fn outside() {}
         assert!(!s.contains(hidden), "{s}");
     }
 }
+
+#[test]
+fn pack_finds_language_specific_tests_and_go_imports() {
+    let p = project(
+        "=== src/math/sum.go
+package math
+import (
+    \"strings\"
+)
+func Sum() string { return strings.TrimSpace(\"ok\") }
+=== src/math/sum_test.go
+package math
+func TestSum() {}
+=== src/math/_gen/sum.go
+package math
+func Sum() string { return \"copy\" }
+=== core/Calc.java
+public class Calc {
+    public int increment(int x) { return x + 1; }
+}
+=== tests/TestCalc.java
+public class TestCalc {
+    public void testIncrement() {}
+}
+=== lib/foo.c
+int multiply(int x) { return x * 2; }
+=== tests/test_foo.c
+void testMultiply(void) {}
+=== lib/get.js
+function result() { return 17; }
+module.exports = result;
+",
+    );
+    for (name, hint) in [
+        ("Sum", "func TestSum"),
+        ("increment", "public void testIncrement"),
+        ("multiply", "void testMultiply"),
+        ("result", "module.exports = result;"),
+    ] {
+        let out = run(p.root(), &["find", "--pack", name]);
+        let answer = text(&out.stdout);
+        assert!(answer.contains(hint), "{answer}");
+        if name == "Sum" {
+            assert!(
+                answer.contains("\"strings\"") && answer.contains("_gen/sum.go"),
+                "{answer}"
+            );
+            assert!(!answer.contains("return \"copy\""), "{answer}");
+        }
+    }
+    let out = run(p.root(), &["find", "--pack", "src/math/_gen/sum.go:2"]);
+    assert!(text(&out.stdout).contains("return \"copy\""));
+}
+
+#[test]
+fn pack_does_not_truncate_requested_java_member_behind_its_owner() {
+    let fields = (0..130)
+        .map(|i| format!("    private int field{i};\n"))
+        .collect::<String>();
+    let src = format!(
+        "=== Example.java\npublic class Example {{\n{fields}    public int value() {{ return 42; }}\n}}\n"
+    );
+    let p = project(&src);
+    let out = run(p.root(), &["find", "--pack", "Example", "value"]);
+    let answer = text(&out.stdout);
+    assert!(
+        answer.contains("selected members only") && answer.contains("return 42;"),
+        "{answer}"
+    );
+    assert!(!answer.contains("field0"));
+}
