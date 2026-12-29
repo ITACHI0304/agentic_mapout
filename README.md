@@ -14,7 +14,7 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Only small regression cases have been measured for those languages.
+It is one program with no background process, no account and no network use. It reads **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. Rust and TypeScript have repeated coding trials. Python and C++ have smaller coding comparisons. JavaScript, C, Go and Java still need comparable repeated coding trials. Results for one language may not carry over to another.
 
 ## One-time setup
 
@@ -104,7 +104,7 @@ Useful options:
 - `--limit N`: most tokens to print. Each answer says what it left out.
 - `find --session ID` accepts names and inclusive `path:LO-HI` ranges for indexed source. The default limit is 2,200 estimated tokens. Repeat a truncated request to continue or increase the limit for a very long line. Use one reader at a time per task. Concurrent writes may cause repeated output.
 - `find --pack` batches definitions, up to two test excerpts and sample imports from up to four source files. The default budget is 2,200 estimated tokens. Narrow the query if a block is omitted. Possible tests are filename matches, separate from verified call sites.
-  - Rust includes nearby implementation blocks within 140 lines of the declaration. A tuple wrapper can include its backing type. Cargo hints sample dependency names and test locations.
+  - Rust includes nearby implementation blocks within 140 lines of the declaration. A tuple wrapper can include its backing type. Cargo hints show dependency names, test discovery settings and test module locations.
   - For bare JavaScript and TypeScript names, functions under `src/` take priority over methods and copies outside `src/`. Use `path:line` to request an alternative.
   - Matching C++ forward declarations are folded when a body is available.
 - `find --edit` (CLI only) shows source blocks with file and line ranges, followed by a few call and test locations when space allows.
@@ -168,7 +168,17 @@ Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find 
 
 ## Results
 
-**Three fresh rounds on Rust and TypeScript.** All 18 Astra 6.3 medium edits passed focused checks. Each cell shows total tokens across three sessions and mean time per session. Index setup is excluded.
+**Rust on ripgrep.** Three fresh Astra 6.3 medium rounds compared the final build with new grep and CodeGraph sessions each time. All nine edits passed the focused checks. Mapout used 15.3% fewer total tokens than grep and 15.0% fewer total tokens than CodeGraph.
+
+| Tool | Total tokens | Without cached input | Calls | Mean elapsed |
+|---|---:|---:|---:|---:|
+| Mapout | 191,022 | 28,369 | 12 | 64.76 s |
+| Grep and rg | 225,442 | 31,767 | 14 | 72.35 s |
+| CodeGraph | 224,781 | 30,971 | 14 | 69.71 s |
+
+For the same ByteSet task, the median warm packed lookup fell from 134.6 ms to 12.8 ms. The table includes agent editing and verification time. The results cover one Rust task. [Both benchmark sets, raw data and reproduction steps](bench/RESULTS.md#fresh-rust-controls)
+
+**Earlier Rust and TypeScript comparison.** All 18 Astra 6.3 medium edits passed focused checks. Each cell shows total tokens across three sessions and mean time per session. Index setup is excluded.
 
 | Task | Mapout | Grep and rg | CodeGraph |
 |---|---:|---:|---:|

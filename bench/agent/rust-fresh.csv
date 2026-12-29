@@ -1,0 +1,10 @@
+round,project,arm,seconds,tokens,cached_input,calls,commands,output_bytes,repeated_bytes,tool_detected,grade
+1,ripgrep,mapout,66.55,63747,54343,4,3,5431,0,1,PASS
+1,ripgrep,grep,82.6,93470,82392,6,5,8237,49,1,PASS
+1,ripgrep,codegraph,64.82,64378,54688,4,3,7589,212,1,PASS
+2,ripgrep,mapout,64.66,63425,53954,4,3,6495,318,1,PASS
+2,ripgrep,grep,66.97,66022,55698,4,3,9928,0,1,PASS
+2,ripgrep,codegraph,76.29,94043,83163,6,5,9412,17,1,PASS
+3,ripgrep,mapout,63.07,63850,54356,4,3,7035,8,1,PASS
+3,ripgrep,grep,67.48,65950,55585,4,3,10281,0,1,PASS
+3,ripgrep,codegraph,68.01,66360,55959,4,3,8426,0,1,PASS

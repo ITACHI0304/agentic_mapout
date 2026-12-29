@@ -114,12 +114,19 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--rust-ts", action="store_true")
     parser.add_argument("--rust-followup", action="store_true")
+    parser.add_argument(
+        "--rust-only", action="store_true", help="Run all three arms on Rust only"
+    )
     a = parser.parse_args()
+    if a.rust_only and a.rust_followup:
+        parser.error("--rust-only requires fresh controls")
+    if a.rust_only:
+        a.rust_ts = True
     if a.rust_followup:
         a.mapout_only = a.rust_ts = True
     failed = []
     for task, pin in PINS.items():
-        if a.rust_followup and task != "ripgrep":
+        if (a.rust_followup or a.rust_only) and task != "ripgrep":
             continue
         if a.rust_ts and task not in {"ripgrep", "vscode"}:
             continue

@@ -71,7 +71,14 @@ def main():
         action="store_true",
         help="Run only the Mapout Rust arm with the same prompt",
     )
+    p.add_argument(
+        "--rust-only", action="store_true", help="Run all three arms on Rust only"
+    )
     a = p.parse_args()
+    if a.rust_only and a.rust_followup:
+        p.error("--rust-only requires fresh controls")
+    if a.rust_only:
+        a.rust_ts = True
     if a.rust_followup:
         a.rust_ts = True
     if sum([a.batch_edits, a.full_graph, a.grouped, a.compact, a.rust_ts]) > 1:
@@ -79,7 +86,7 @@ def main():
     tasks = {**EXTRA, **TASKS} if a.extended else TASKS
     if a.rust_ts:
         tasks = {"ripgrep": EXTRA["ripgrep"], "vscode": TASKS["vscode"]}
-        if a.rust_followup:
+        if a.rust_followup or a.rust_only:
             tasks.pop("vscode")
         HINT["mapout"] = (
             "Use preindexed mapout find --pack NAME... in one read for all target symbols. "
@@ -156,6 +163,11 @@ def main():
             + (
                 "Prefer one patch and batch checks in auto-cleaned temp dirs. "
                 if a.rust_ts
+                else ""
+            )
+            + (
+                "Run rustfmt --edition 2024 --config skip_children=true on changed Rust sources before validation. "
+                if a.rust_only
                 else ""
             )
             + HINT[arm],

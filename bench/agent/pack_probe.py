@@ -19,10 +19,13 @@ def main():
     p = argparse.ArgumentParser()
     for arg in ("root", "before", "after"):
         p.add_argument("--" + arg, required=True, type=Path)
+    p.add_argument("--rust-only", action="store_true")
     a = p.parse_args()
     w = csv.writer(sys.stdout, lineterminator="\n")
     w.writerow(["project", "build", "rep", "seconds", "rss_bytes", "output_bytes"])
     for task, symbols in CASES.items():
+        if a.rust_only and task != "ripgrep":
+            continue
         builds = ["before", "after"]
         roots = {build: (a.root / f"{task}-{build}").resolve() for build in builds}
         if roots["before"] == roots["after"]:

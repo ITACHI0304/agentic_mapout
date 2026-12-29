@@ -820,6 +820,7 @@ fn rust_pack_includes_adjacent_impls_once_and_stops_at_unrelated_items() {
     let p = project(
         "=== src/lib.rs
 #![deny(missing_docs)]
+/// A packed collection.
 pub struct Bits(Inner);
 struct Inner(u32);
 impl Inner {
@@ -837,6 +838,7 @@ impl Unrelated {}
     assert!(out.status.success(), "{s}");
     for item in [
         "#![deny(missing_docs)]",
+        "/// A packed collection.",
         "struct Inner",
         "impl Inner",
         "impl Bits",
@@ -881,6 +883,7 @@ unrelated = '1'
 === pkg/Cargo.toml
 [package]
 name = 'sample'
+autotests = false
 [dev-dependencies]
 helper = { git = 'https://private.example/secret-repo' }
 [[test]]
@@ -893,6 +896,7 @@ pub struct Reader;
 #[cfg(test)]
 mod tests {}
 === pkg/tests/check.rs
+mod cases;
 fn check() {}
 === outside.rs
 fn outside() {}
@@ -902,7 +906,8 @@ fn outside() {}
     let s = text(&out.stdout);
     for expected in [
         "dev-dependencies: helper",
-        "pkg/tests/check.rs",
+        "autotests=false",
+        "pkg/tests/check.rs (modules: cases)",
         "mod tests pkg/src/other.rs:2",
     ] {
         assert!(s.contains(expected), "{s}");

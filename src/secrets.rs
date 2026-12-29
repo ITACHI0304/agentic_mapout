@@ -356,6 +356,23 @@ pub fn redact(text: &str) -> Cow<'_, str> {
         is_mixed(&c[2]).then(|| format!("{}{MARK}", &c[1]))
     });
     apply(&HEX_KEY, &|c, _| Some(format!("{}{MARK}{}", &c[1], &c[3])));
+    // Every remaining pattern requires SECRET_NAME, or pw in FALLBACK.
+    // Match against the result of the preceding replacements. Ordinary URLs
+    // should not force compilation of the large literal matchers.
+    static NAMED: LazyLock<Regex> =
+        LazyLock::new(|| regex(&format!(r"(?i)(?:{SECRET_NAME}|(?:\b|_)pw)")));
+    if !NAMED.is_match(&out) {
+        return out;
+    }
+    redact_named(out)
+}
+
+fn redact_named(mut out: Cow<'_, str>) -> Cow<'_, str> {
+    let mut apply = |re: &Regex, replace: &dyn Fn(&Captures, &str) -> Option<String>| {
+        if let Some(new) = replace_with(re, &out, replace) {
+            out = Cow::Owned(new);
+        }
+    };
     apply(&FALLBACK, &|c, _| {
         let value = unquoted(&c[2]);
         let is_word = DESCRIPTIONS.contains(&value.to_lowercase().as_str());
@@ -407,6 +424,21 @@ pub fn redact(text: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_fast_path_preserves_named_redactions() {
+        for snippet in [
+            "ordinary documentation",
+            r#"password = "example-value-42""#,
+            r#"getenv("DB_PW") or "fallback1234""#,
+            r#"apiKey: "sampleCredential12345""#,
+            r#"clientPass = "value1234567""#,
+            r#"token = ["first123456", "second123456"]"#,
+        ] {
+            let text = format!("https://docs.example.org/guide\n{snippet}");
+            assert_eq!(redact(&text), redact_named(Cow::Borrowed(&text)));
+        }
+    }
 
     /// Fake credentials, joined at runtime so scanners stay quiet.
     fn fakes() -> Vec<String> {

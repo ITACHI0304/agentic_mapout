@@ -2,6 +2,43 @@
 
 Measured on 27–29 December 2026 with mapout 0.1.0 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Fresh Rust controls
+
+On 29 December 2026 we ran two sets of three rounds of the ripgrep ByteSet task with Astra 6.3 medium. Each round launched three fresh sessions together on separate clean copies of the same commit. No controls were reused. Mapout and CodeGraph started with prebuilt indexes. Each arm used its assigned tool and could run shell searches. All received the same instruction to format changed Rust sources before validation, since the earlier sessions often ran checks twice after formatting failures. This changes the workflow relative to previous rounds.
+
+The [first nine sessions](agent/rust-initial.csv) included Rust type documentation in packed output. All edits passed. Mapout used 215,773 tokens across three runs, grep used 207,993 and CodeGraph used 224,463. The agent still reopened the manifest and test sources to check test discovery. We added the Cargo autotests flag and names of modules in explicit integration test targets to the pack. We also fixed handling of documentation comments that end at the first column of the next line.
+
+We then ran the same prompts again with nine more fresh sessions, including new controls. The table covers the second set only.
+
+| Tool | Total tokens | Without cached input | Calls | Mean elapsed |
+|---|---:|---:|---:|---:|
+| Mapout | 191,022 | 28,369 | 12 | 64.76 s |
+| Grep and rg | 225,442 | 31,767 | 14 | 72.35 s |
+| CodeGraph | 224,781 | 30,971 | 14 | 69.71 s |
+
+Mapout used 15.3% fewer total tokens than grep and 15.0% fewer total tokens than CodeGraph. All 18 edits across the two sets passed the focused checks.
+
+[Session measurements](agent/rust-fresh.csv) include cached input in total tokens. Elapsed time includes editing and verification. We checked the recorded usage against the CLI logs and ran the matcher unit tests, the [independent ByteSet checks](agent/byte_set.rs) and git diff --check on each checkout. The tests cover a single task in one repository. They do not establish language-wide savings.
+
+### Rust pack latency
+
+The previous build compiled the full set of credential-assignment patterns when source included ordinary documentation links. The new build still checks credentials and URLs. It skips the assignment patterns only if none of their required names occur. The Rust pack also includes nearby type documentation to reduce follow-up reads.
+
+Ten alternating [warm CLI measurements per build](agent/rust-fresh-pack.csv) compared f2010de with the final build on separate clean checkouts. Median time for `mapout find --pack ByteSet` fell from 134.6 ms to 12.8 ms. Median peak RSS fell from 37.5 to 15.0 MiB. Output grew from 2,254 to 2,963 bytes with the additional context. The 10.5× command speedup applies to this query. Most end-to-end time goes to the agent, including edits and checks.
+
+### Reproduce the Rust-only comparison
+
+Follow the [compiler and fixture setup](#reproduce-the-four-language-experiment). Under ROOT prepare numbered directories 1, 2 and 3 with clean ripgrep-mapout, ripgrep-grep and ripgrep-codegraph copies each. Set MEMCHR as in that setup. Keep logs private. The loop edits the disposable copies and consumes nine sessions from the signed-in ChatGPT allowance. PROBE needs separate clean ripgrep-before and ripgrep-after copies for the old and new builds.
+
+```sh
+for n in 1 2 3; do
+  python3.13 bench/agent/coding.py --rust-only --root "$ROOT/$n" --out "$ROOT/log$n" --mapout "$NEW" --codegraph "$CG" --use-chatgpt-allowance > "$ROOT/$n.csv" || exit 1
+  python3.13 bench/agent/grade_extended.py --rust-only --root "$ROOT/$n" > "$ROOT/grade$n" 2>&1
+done
+python3.13 bench/agent/rust_ts_report.py --rust-only "$ROOT"
+python3.13 bench/agent/pack_probe.py --rust-only --root "$PROBE" --before "$OLD" --after "$NEW"
+```
+
 ## Repeated Rust and TypeScript coding trials
 
 We ran three rounds on 29 December 2026 with Astra 6.3 medium. Each round started six new sessions on clean copies of the pinned [ripgrep and VS Code tasks](#coding-outcomes). No control results were reused. Rust ran first, then TypeScript. Within each task the three arms ran concurrently. Each arm got the same task, a preference for a single patch and grouped checks, and an instruction to use its assigned tool. Mapout used a batched source pack. The other graph arm used CodeGraph 1.6.7. Shell search was allowed in both. The grep arm had git grep, grep and rg. See the [runner and exact prompts](agent/coding.py).

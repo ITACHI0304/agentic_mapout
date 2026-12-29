@@ -18,10 +18,12 @@ ARMS = {
 }
 
 
-def audit(root, number, followup=False):
+def audit(root, number, followup=False, rust_only=False):
     prefix = "f" if followup else ""
     grades = (root / f"{prefix}grade{number}").read_text().splitlines()
     pending = {(p, a) for p in ("ripgrep", "vscode") for a in ARMS}
+    if rust_only:
+        pending = {("ripgrep", arm) for arm in ARMS}
     if followup:
         pending = {("ripgrep", "mapout")}
     with (root / f"{prefix}{number}.csv").open() as data:
@@ -71,11 +73,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("--rust-followup", action="store_true")
+    parser.add_argument("--rust-only", action="store_true")
     args = parser.parse_args()
+    if args.rust_only and args.rust_followup:
+        parser.error("--rust-only requires fresh controls")
     rows = [
         row
         for number in (1, 2, 3)
-        for row in audit(args.root, number, args.rust_followup)
+        for row in audit(args.root, number, args.rust_followup, args.rust_only)
     ]
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(

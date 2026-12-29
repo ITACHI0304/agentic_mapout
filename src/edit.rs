@@ -606,10 +606,11 @@ fn rust_bodies(engine: &Engine, spans: &mut [Span]) {
             let row = def.line as usize - 1;
             loop {
                 let mut cursor = node.walk();
-                let Some(child) = node
-                    .named_children(&mut cursor)
-                    .find(|n| n.start_position().row <= row && n.end_position().row >= row)
-                else {
+                let Some(child) = node.named_children(&mut cursor).find(|n| {
+                    n.start_position().row <= row
+                        && (n.end_position().row > row
+                            || (n.end_position().row == row && n.end_position().column > 0))
+                }) else {
                     break;
                 };
                 node = child;
@@ -624,6 +625,20 @@ fn rust_bodies(engine: &Engine, spans: &mut [Span]) {
             {
                 continue;
             }
+            // Include the documentation immediately attached to the type so
+            // edits need no second read to recover its contract.
+            let mut prev = node.prev_named_sibling();
+            while let Some(n) = prev {
+                if n.end_position().row + 2 < span.first as usize
+                    || def.line as usize > n.start_position().row + 16
+                    || !(n.kind() == "attribute_item"
+                        || n.kind() == "line_comment" && source(n).starts_with("///"))
+                {
+                    break;
+                }
+                span.first = span.first.min(n.start_position().row as u32 + 1);
+                prev = n.prev_named_sibling();
+            }
             let inner = node
                 .child_by_field_name("body")
                 .filter(|b| {
@@ -633,7 +648,7 @@ fn rust_bodies(engine: &Engine, spans: &mut [Span]) {
                 .map(source);
             let mut wrapper = false;
             while let Some(next) = node.next_named_sibling() {
-                if next.has_error() || next.end_position().row + 1 > span.first as usize + 140 {
+                if next.has_error() || next.end_position().row + 1 > def.line as usize + 140 {
                     break;
                 }
                 node = next;
@@ -717,6 +732,13 @@ fn cargo_hints(engine: &Engine, spans: &[Span], page: &mut Page) {
                 }
             }
         }
+        if let Some(auto) = doc
+            .get("package")
+            .and_then(|p| p.get("autotests"))
+            .and_then(|v| v.as_bool())
+        {
+            hints.push(format!("autotests={auto}"));
+        }
         if let Some(tests) = doc.get("test").and_then(|t| t.as_array_of_tables()) {
             for test in tests.iter().take(3) {
                 if let Some(path) = test
@@ -724,7 +746,22 @@ fn cargo_hints(engine: &Engine, spans: &[Span], page: &mut Page) {
                     .and_then(|v| v.as_str())
                     .and_then(|v| g.file_at(&within(dir, v)))
                 {
-                    hints.push(format!("test {}", shown(&g.file(path).path)));
+                    let file = g.file(path);
+                    let modules: Vec<_> = file
+                        .defs
+                        .iter()
+                        .filter(|d| d.kind == crate::facts::Kind::Module && d.parent.is_none())
+                        .map(|d| file.str(d.name))
+                        .take(5)
+                        .collect();
+                    let mut hint = format!("test {}", shown(&file.path));
+                    if !modules.is_empty() {
+                        hint.push_str(&format!(
+                            " (modules: {})",
+                            crate::secrets::redact(&modules.join(", "))
+                        ));
+                    }
+                    hints.push(hint);
                 }
             }
         }
