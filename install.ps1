@@ -1,6 +1,6 @@
 # Installs mapout into the current project, at .mapout\bin\mapout.exe.
 #
-#   irm https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1 | iex
+#   (gh api repos/ITACHI0304/agentic_mapout/contents/install.ps1 -H "Accept: application/vnd.github.raw+json" | Out-String) | Invoke-Expression
 #
 # Set $env:MAPOUT_NO_INIT = 1 first to skip `mapout init`.
 # MAPOUT_BASE_URL replaces the release address, for mirrors and tests.
@@ -36,8 +36,13 @@
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
         $file = Join-Path $work $archive
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile $file
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive.sha256" -OutFile "$file.sha256"
+        if (-not $env:MAPOUT_BASE_URL -and (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)) {
+            & gh release download --repo ITACHI0304/agentic_mapout --pattern $archive --pattern "$archive.sha256" --dir $work
+            if ($LASTEXITCODE -ne 0) { throw 'mapout: check GitHub repository access with gh auth status' }
+        } else {
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile $file
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive.sha256" -OutFile "$file.sha256"
+        }
         $expected = ((Get-Content -LiteralPath "$file.sha256" -Raw).Trim() -split '\s+')[0]
         $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
         if ($expected -ne $actual) { throw 'mapout: the download does not match its checksum' }

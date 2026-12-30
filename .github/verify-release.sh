@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# Run the exact archive and launcher that will be attached to the release.
+# Run the exact native archive that will be attached to the release.
 set -euo pipefail
 here=$PWD
 work=$(mktemp -d)
 trap 'cd "$here" && rm -rf "$work"' EXIT
 program="mapout${EXE:-}"
-assets=(dist/mapout-*.tgz)
-test "${#assets[@]}" -eq 1
-tar -xzf "dist/mapout-$TARGET.tar.gz" -C "$work" "$program"
-tar -xzf "${assets[0]}" -C "$work" package
-cmp "$work/$program" "$work/package/native/$program"
-cd "$work"
-version=$(node -p 'require("./package/package.json").version')
+version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -1)
 test "v$version" = "$TAG"
+tar -xzf "dist/mapout-$TARGET.tar.gz" -C "$work" "$program"
+cd "$work"
 # Cross-built macOS binaries require Rosetta when the runner is Apple silicon.
 if [[ "$TARGET" = x86_64-apple-darwin && $(uname -m) = arm64 ]] && ! arch -x86_64 /usr/bin/true; then
     lipo -verify_arch x86_64 "$program"
@@ -23,11 +19,13 @@ fi
 mkdir "sample project"
 cd "sample project"
 printf 'def release_check(): return 42\n' > sample.py
-node ../package/mapout.cjs setup
-node ../package/mapout.cjs setup
+mkdir -p .mapout/bin
+cp "../$program" ".mapout/bin/$program"
+".mapout/bin/$program" init
+".mapout/bin/$program" init
 test -s .codex/config.toml
 test -s .mcp.json
-test ! -e package.json
+grep -F -- "--session" AGENTS.md
 cmp "../$program" ".mapout/bin/$program"
 ".mapout/bin/$program" find --pack release_check | grep -F 'return 42'
 ".mapout/bin/$program" remove

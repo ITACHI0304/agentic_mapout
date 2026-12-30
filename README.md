@@ -14,75 +14,75 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-CLI queries run locally and exit when complete. Your agent can keep an MCP server running between calls. Mapout supports **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. All eight languages have two rounds of coding trials on the published 0.1.0 package. Results for one language may not carry over to another.
+CLI queries run locally and exit when complete. Your agent can keep an MCP server running between calls. Mapout supports **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. All eight languages have two rounds of coding trials on the 0.1.0 native executable. Results for one language may not carry over to another.
 
 [Install](#one-time-setup) · [Agent workflows](#what-the-agent-sees) · [Command reference](#commands) · [Privacy](#your-files-and-secrets) · [Memory](#disk-and-memory) · [Benchmarks](#results)
 
 ## One-time setup
 
-Run this once from the root of a trusted project with Node.js 18+ and npm installed.
+Install Mapout from a GitHub release in the root of the project you want to map. The installer downloads one native executable, verifies its SHA-256 checksum and runs `mapout init` for your agents. It leaves your shell PATH and application dependencies unchanged.
+
+**Access** · This repository is private. Use [GitHub CLI](https://cli.github.com/) with an account that can read `ITACHI0304/agentic_mapout`. If you haven’t signed in, run `gh auth login` once. You can check access with `gh repo view ITACHI0304/agentic_mapout`. Only run an installer from a repository you trust.
+
+### macOS and Linux
+
+For Apple silicon, ARM64 Linux or x64, run this in the project root.
 
 ```sh
-npx -y @itachi0304/mapout@latest setup
+gh api repos/ITACHI0304/agentic_mapout/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | sh
 ```
 
-[Mapout on npm](https://www.npmjs.com/package/@itachi0304/mapout) includes native binaries for macOS and Linux on ARM64 and x64, plus Windows x64. No Rust toolchain, GitHub access or npm login is needed. To pin this release, use `npx -y @itachi0304/mapout@0.1.2 setup`.
-
-Setup installs the matching executable in `.mapout/bin/` and configures your agents. It leaves the application’s package manifest alone. Reopen your agent and approve project trust or the MCP server if prompted. Ask it to **map the project, show where a method is called and identify tests affected by a change**. The first query builds the index. The installed executable works independently of Node and npm’s cache.
-
-### Verify your installation
-
-In macOS or Linux, run these commands from the project root.
+Check the installation and print a short project map.
 
 ```sh
 ./.mapout/bin/mapout --version
 ./.mapout/bin/mapout map --limit 400
 ```
 
-On Windows, use PowerShell.
+### Windows PowerShell
+
+Run this in the project root on Windows x64.
+
+```powershell
+(gh api repos/ITACHI0304/agentic_mapout/contents/install.ps1 -H 'Accept: application/vnd.github.raw+json' | Out-String) | Invoke-Expression
+```
 
 ```powershell
 .\.mapout\bin\mapout.exe --version
 .\.mapout\bin\mapout.exe map --limit 400
 ```
 
-Expect a version number and a ranked outline of your project. Setup leaves your PATH unchanged. The examples below use `mapout` as shorthand for the local executable. To try the outline without configuring agents, run `npx -y @itachi0304/mapout@latest map --limit 400`.
+### Start using Mapout
 
-To upgrade, close active Mapout servers, move your previous executable aside and repeat setup. Setup refuses to overwrite a different executable.
+Open the project in your agent, restart the client if it was already running, and approve project trust or the MCP server if prompted. Ask **“Use Mapout to identify the entry points, trace one request and show the relevant tests.”** The first query builds an index. Later queries check the working tree for changes.
+
+The examples below use `mapout` as shorthand for the local executable above. Agents with MCP enabled can call the tools directly. No separate server command is needed.
+
+| Task | How |
+|---|---|
+| Update | Close running Mapout servers and repeat the install command. Restart your agent. |
+| Refresh agent settings | Run the local executable with `init` after moving a project. |
+| Preview cleanup | Run it with `remove --dry-run`. |
+| Uninstall | Run it with `remove`, then delete only the Mapout executable in `.mapout/bin/`. Preserve any other files in `.mapout/`. |
+| Troubleshoot access | Check `gh auth status` and `gh release view -R ITACHI0304/agentic_mapout`. A 404 can mean the signed-in account lacks access. |
 
 <details>
-<summary>Offline installation and source builds</summary>
+<summary>Local checkout, terminal-only use and manual installation</summary>
 
-With a matching platform archive, run the following from your project. Replace the example path with your archive.
+If you already cloned Mapout next to your project, review [install.sh](install.sh) or [install.ps1](install.ps1). From your target project, run `sh ../agentic_mapout/install.sh` or `& ..\agentic_mapout\install.ps1` in PowerShell to download the latest release.
 
-```sh
-npx --offline -y ../mapout-darwin-arm64.tgz setup
-```
+On Unix, use `sh ../agentic_mapout/install.sh --help` to see all options. Add `--no-init` to skip agent configuration, or `--global` to install in `~/.local/bin`. For a terminal-only installation on Windows, set `$env:MAPOUT_NO_INIT = '1'` before installation and clear it afterward with `Remove-Item Env:MAPOUT_NO_INIT`.
 
-With a sibling Mapout checkout, Node 18+ and Rust 1.90+ with Cargo, install from source using one command.
+For an offline installation, transfer the matching archive and checksum from [GitHub Releases](https://github.com/ITACHI0304/agentic_mapout/releases/latest). Verify the checksum before extracting the executable into `.mapout/bin/`, then run it with `init` from your project root.
 
-```sh
-node ../agentic_mapout/npm/setup.mjs
-```
-
-To build a platform archive yourself, run this in the Mapout checkout. The release workflow also creates these archives and checksums for tagged builds.
-
-```sh
-node npm/pack.mjs
-```
-
-This builds the release executable and writes the platform archive to `target/npm/`. Share that archive directly. These archives are marked private to prevent accidental registry publication.
-
-To make a Rust source package, run `cargo package`. To install from a checkout next to your project, run these commands in the target project.
+To build from a sibling checkout with Rust 1.90+ and Cargo, run the following in your project.
 
 ```sh
 cargo install --path ../agentic_mapout --root .mapout --locked
-.mapout/bin/mapout init
+./.mapout/bin/mapout init
 ```
 
-On Windows use `.\.mapout\bin\mapout.exe`. The [Unix](install.sh) and [PowerShell](install.ps1) installers require GitHub release assets.
-
-[Maintainer instructions for npm](npm/PUBLISH.md)
+On Windows use `.\.mapout\bin\mapout.exe init` for the second command.
 
 </details>
 
@@ -104,7 +104,7 @@ Try this prompt with names from your own repository.
 
 > Use Mapout to check who calls Store.get before changing its return type. Read Store.get and Store.save together. Show which callers are uncertain, update the tests and run the affected suite. Only request source you still need.
 
-If the agent cannot see the four MCP tools, verify the terminal commands above, open the same project root and check the client's trust and server settings. Run the local executable with `init` after moving the checkout. Review `git status --short` before sharing changes. The [npm guide](npm/README.md) also covers one-off use and removal.
+If the agent cannot see the four MCP tools, verify the terminal commands above, open the same project root and check the client's trust and server settings. Run the local executable with `init` after moving the checkout. Review `git status --short` before sharing changes. See [setup and removal](#one-time-setup).
 
 For definition locations, MCP `find` accepts `{"name":"Store.get Store.save","nav":true}`. To include matching numbered lines in those definitions, use `{"name":"Store.get Store.save","lines":"return|throw"}`. The regex implies navigation mode. Either request can start without loading the reference graph.
 
@@ -193,7 +193,7 @@ For Python, JavaScript and TypeScript, `complete list` means that occurrences of
 
 ## Disk and memory
 
-The v0.1.1 npm archive is **18.5 MB** compressed and **78.2 MB** unpacked across five platforms. npm can also retain the compressed archive in its cache. Setup copies only the matching executable (**15.0–16.3 MB**) into each project. The index size depends on the repository. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
+The installer downloads only your platform’s archive. The unpacked v0.1.2 executable is approximately **15–16.3 MB**. The index size depends on the repository. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
 
 | Project | Index on disk | Initial indexing peak RAM | Warm CLI peak RAM | MCP RAM after 21 queries |
 |---|---:|---:|---:|---:|
@@ -230,9 +230,9 @@ In 0.1.2 we tested a packed definition followed by a deliberately overlapping 20
 
 [Reproduce the overlap checks](bench/agent/session_overlap.py) · [Per-repository output sizes](bench/agent/session-overlap.csv)
 
-### Eight-language npm benchmark
+### Eight-language native benchmark
 
-We installed `@itachi0304/mapout@0.1.0` from npm and ran two fresh Astra 6.3 medium rounds on ripgrep, RocksDB, CPython, VS Code, React, Redis, Go and Lucene. Every tool passed all 16 focused edit checks.
+We used the Mapout 0.1.0 executable and ran two fresh Astra 6.3 medium rounds on ripgrep, RocksDB, CPython, VS Code, React, Redis, Go and Lucene. Every tool passed all 16 focused edit checks.
 
 | Tool | Total tokens | Excluding cached input | Tool calls | Mean time per edit |
 |---|---:|---:|---:|---:|
@@ -244,7 +244,7 @@ Mapout used **8.3% fewer total tokens than CodeGraph and 0.6% more than grep**. 
 
 **What changed in 0.1.1.** Navigation now finds the tested Flow function in React. The VS Code interface lookup with `find --pack` used 439 MiB peak RAM, down from 803 MiB. Across the eight large-file probes, median warm `find --nav` time fell from 27.8 to 22.0 ms. Path-scoped git grep took 11.1 ms and CodeGraph node took 92.9 ms. Both received the file path. Mapout searched by symbol alone. Some packed queries slowed down, including RocksDB. These are native CLI measurements. Agent token totals above apply to 0.1.0.
 
-[Per-language results, memory measurements, methodology and raw data](bench/RESULTS.md#public-npm-package-across-eight-languages)
+[Per-language results, memory measurements, methodology and raw data](bench/RESULTS.md#native-cli-across-eight-languages)
 
 <details>
 <summary>Earlier coding trials and multi-file edits</summary>

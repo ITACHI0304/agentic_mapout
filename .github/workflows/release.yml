@@ -35,21 +35,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --target "$TARGET"
       # install.sh expects these two names and `mapout` at the top of the archive.
-      - name: Package
+      - name: Archive native executable
         run: |
           archive="mapout-$TARGET.tar.gz"
           mkdir dist
           tar -czf "dist/$archive" -C "target/$TARGET/release" "mapout$EXE"
-          node npm/pack.mjs "target/$TARGET/release/mapout$EXE" dist "$TARGET"
           cd dist
-          for asset in "$archive" mapout-*.tgz; do
-            if command -v sha256sum >/dev/null; then
-              sha256sum "$asset" >"$asset.sha256"
-            else
-              shasum -a 256 "$asset" >"$asset.sha256"
-            fi
-          done
-      - name: Verify packaged executable and agent setup
+          if command -v sha256sum >/dev/null; then
+            sha256sum "$archive" >"$archive.sha256"
+          else
+            shasum -a 256 "$archive" >"$archive.sha256"
+          fi
+      - name: Verify native executable and agent setup
         env:
           TAG: ${{ github.ref_name }}
         run: .github/verify-release.sh

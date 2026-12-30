@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs mapout into the current project, at .mapout/bin/mapout.
 #
-#   curl -fsSL https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.sh | sh
+#   gh api repos/ITACHI0304/agentic_mapout/contents/install.sh -H "Accept: application/vnd.github.raw+json" | sh
 #
 # Options (after `sh -s --` when piped):
 #   --global    install to ~/.local/bin instead
@@ -25,7 +25,7 @@ clean_up() {
 
 no_build() {
     fail "there is no ready-made build for $1.
-With Rust installed you can build it: cargo install --git https://github.com/ITACHI0304/agentic_mapout --root .mapout"
+With Rust installed you can build it: cargo install --git https://github.com/ITACHI0304/agentic_mapout --root .mapout --locked"
 }
 
 find_target() {
@@ -57,6 +57,11 @@ find_target() {
 }
 
 download() {
+    if [ -z "${MAPOUT_BASE_URL:-}" ] && command -v gh >/dev/null 2>&1; then
+        if gh release download --repo ITACHI0304/agentic_mapout --pattern "${1##*/}" --output "$2"; then
+            [ -s "$2" ] && return 0
+        fi
+    fi
     if command -v curl >/dev/null 2>&1; then
         if [ -n "${MAPOUT_BASE_URL:-}" ]; then
             curl -fsSL -o "$2" "$1"
@@ -91,6 +96,13 @@ main() {
     run_init=yes
     for option in "$@"; do
         case "$option" in
+            --help|-h)
+                printf '%s\n' 'Usage: sh install.sh [--global] [--no-init]' \
+                    'Default: install or update .mapout/bin/mapout and configure this project.' \
+                    '--global   install to ~/.local/bin' \
+                    '--no-init  skip agent configuration'
+                return 0
+                ;;
             --global) global=yes ;;
             --no-init) run_init=no ;;
             *) fail "unknown option: $option (known: --global, --no-init)" ;;
@@ -133,7 +145,7 @@ main() {
     printf 'Downloading %s\n' "$archive"
     download "$BASE_URL/$archive" "$work/$archive" ||
         fail "could not download $BASE_URL/$archive
-There may be no build for $target yet, or the network is down. Nothing was installed."
+Check repository access with gh auth status and confirm a release exists for $target. Nothing was installed."
     download "$BASE_URL/$archive.sha256" "$work/sum" ||
         fail "could not download the checksum. Nothing was installed."
 

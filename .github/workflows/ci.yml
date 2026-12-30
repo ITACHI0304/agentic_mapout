@@ -46,8 +46,3 @@ jobs:
         if: ${{ !cancelled() }}
       - name: Try the installer
         run: .github/try-installer.sh
-      - name: Test offline npm install and MCP configuration
-        run: .github/try-npm.sh
-      - name: Test registry packaging without publishing
-        if: runner.os == 'Linux'
-        run: .github/try-registry.sh

@@ -7,9 +7,9 @@ description = "Small, current, accurate answers about a code repository, for cod
 license = "MIT"
 repository = "https://github.com/ITACHI0304/agentic_mapout"
 readme = "README.md"
-keywords = ["mcp", "code-search", "tree-sitter", "agents", "cli"]
+keywords = ["mcp", "code-navigation", "tree-sitter", "coding-agents", "code-search"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["bench/", "docs/", ".github/", "npm/"]
+exclude = ["bench/", "docs/", ".github/"]
 
 [dependencies]
 anyhow = "1.0.105"

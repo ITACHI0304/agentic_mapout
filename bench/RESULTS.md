@@ -2,9 +2,13 @@
 
 Measured on 27–30 December 2026 with Mapout 0.1.0 and 0.1.1 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
-## Public npm package across eight languages
+## Native 0.1.2 file lookups
 
-On 29–30 December 2026 we installed `@itachi0304/mapout@0.1.0` from the public registry and ran the native executable installed by `setup`. Each row covers two fresh Astra 6.3 medium sessions **per tool** on the same pinned task. Each cell gives **total tokens across both sessions / mean elapsed seconds**. All 48 completed edits passed focused checks. Accuracy here measures behavior on those checks. It does not cover the full upstream suites or every requirement such as documentation quality.
+[Raw command measurements](agent/native-012-files.csv) cover five warm runs per tool on each of eight files. The [probe](agent/large_files.py) checks for the expected source location. Mapout received the symbol name, while CodeGraph and git grep received the file path too. The measured memory is peak RSS for each command. These figures exclude model context and index construction. The separate coding comparison was discontinued before two complete rounds, so no agent totals are reported here.
+
+## Native CLI across eight languages
+
+On 29–30 December 2026 we ran the native Mapout 0.1.0 executable. Each row covers two fresh Astra 6.3 medium sessions **per tool** on the same pinned task. Each cell gives **total tokens across both sessions / mean elapsed seconds**. All 48 completed edits passed focused checks. Accuracy here measures behavior on those checks. It does not cover the full upstream suites or every requirement such as documentation quality.
 
 | Task | Mapout 0.1.0 | CodeGraph 1.6.7 | Grep or rg |
 |---|---:|---:|---:|
@@ -19,7 +23,7 @@ On 29–30 December 2026 we installed `@itachi0304/mapout@0.1.0` from the public
 
 Mapout used the fewest total tokens on four tasks. It used more than both alternatives on Redis and Lucene. Compared with grep, Mapout used 43.96% fewer command output bytes but made 75 tool calls versus 69. Total tokens were lower than grep in round one (659,488 versus 671,811) and higher in round two (589,759 versus 569,857). Two rounds on one task per language give limited evidence about other tasks. Timing includes model and tool latency, with up to six sessions running concurrently. The second Go triplet hit the allowance limit before completion. All three interrupted sessions were excluded and replaced together on fresh checkouts after the reset.
 
-[Session measurements](agent/npm-010-agents.csv) include input plus output as reported by the CLI. Subtracting cached input gives a separate metric. Neither measure is a bill. Repeated bytes count exact nonblank lines seen in a previous command. Both graph tools started indexed. Agents could use shell commands. The Mapout prompt recommended one packed query, CodeGraph suggested node or explore, and the grep arm allowed git grep, grep or rg. Each session used its own working tree, with no web search, memories or project instructions.
+[Session measurements](agent/native-010-agents.csv) include input plus output as reported by the CLI. Subtracting cached input gives a separate metric. Neither measure is a bill. Repeated bytes count exact nonblank lines seen in a previous command. Both graph tools started indexed. Agents could use shell commands. The Mapout prompt recommended one packed query, CodeGraph suggested node or explore, and the grep arm allowed git grep, grep or rg. Each session used its own working tree, with no web search, memories or project instructions.
 
 For replication, use the commits and prompts in [coding.py](agent/coding.py), [large.py](agent/large.py) and [multilang.py](agent/multilang.py). For each round N and project P, prepare clean `jobs/N/P-{mapout,codegraph,grep}` checkouts. Build the Mapout index there and verify CodeGraph status on the matching revision. Run `coding.py --project P` with the round directory as `--root`, `logs/N-P` as `--out`, paths to both executables and explicit allowance opt-in. Save stdout to `logs/N-P.csv`. Run [grade_multilang.py](agent/grade_multilang.py) on the parent directory with `--round N --projects P`. It checks pins, token accounting, tool invocation and [independent tests](agent/checks/). Rust requires a compiled memchr rlib in MEMCHR.
 
@@ -42,7 +46,7 @@ Mapout received a symbol alone. CodeGraph and git grep also received the file pa
 
 The published build missed React's Flow-annotated renderRootSync in both modes. The patch found all eight targets and tracked all eight through a one-line insertion and restoration. The VS Code interface query dropped from 803.2 to 438.8 MiB by resolving ancestry only where the named member could exist. The RocksDB pack got slower. Across one repetition of the eight initial coding queries per build, output fell from 37,891 to 34,976 bytes. The biggest latency improvement was the Redis edit query (957 to 21 ms median). The CPython edit query rose from 459 to 630 ms while returning more test locations in fewer bytes. These replays measure command output and runtime. Fresh agent token savings for 0.1.1 remain unverified.
 
-[Initial public build probes](agent/npm-010-files.csv) · [Paired release-build probes and replays](agent/npm-011-files.csv) · [Edit and restore checks](agent/npm-refresh.csv). To repeat the paired probes, use clean pinned directories named P-mapout, P-before and P-codegraph under one root, with CodeGraph already indexed. Run `python3 bench/agent/large_files.py ROOT --mapout NEW_BINARY --before OLD_BINARY --codegraph CODEGRAPH_BINARY`. The replay rows leave the unrelated large-file anchor blank.
+[Initial native build probes](agent/native-010-files.csv) · [Paired release-build probes and replays](agent/native-011-files.csv) · [Edit and restore checks](agent/native-refresh.csv). To repeat the paired probes, use clean pinned directories named P-mapout, P-before and P-codegraph under one root, with CodeGraph already indexed. Run `python3 bench/agent/large_files.py ROOT --mapout NEW_BINARY --before OLD_BINARY --codegraph CODEGRAPH_BINARY`. The replay rows leave the unrelated large-file anchor blank.
 
 ## Go and Java speed tests
 
