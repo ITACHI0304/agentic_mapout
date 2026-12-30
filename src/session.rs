@@ -118,7 +118,7 @@ pub(super) fn find(
     let prior =
         store::read_cache(&path, 24 * 1024).map_or_else(Seen::default, |b| Seen::decode(&b));
     // Refresh retries must not count the discarded attempt as delivered.
-    let (mut page, next) = engine.settled(|e| {
+    let render_full = |e: &Engine| {
         if pack {
             let mut next = prior.clone();
             let page =
@@ -127,13 +127,65 @@ pub(super) fn find(
         } else {
             render(e, names, session, limit, prior.clone())
         }
-    })?;
+    };
+    let (mut page, next) =
+        if !pack && let Some(result) = ranges_only(engine, names, session, limit, &prior)? {
+            result
+        } else {
+            engine.settled(render_full)?
+        };
     if next.0.len() > prior.0.len()
         && store::save_cache(engine.root(), &path, &next.encode()).is_err()
     {
         page.note("history unavailable, lines may repeat".into());
     }
     Ok(page.finish())
+}
+
+/// A location needs file eligibility and a content hash, not project-wide
+/// reference tables. Never publish this partial snapshot as the project index.
+fn ranges_only(
+    engine: &Engine,
+    names: &[String],
+    session: &str,
+    limit: usize,
+    prior: &Seen,
+) -> Result<Option<(Page, Seen)>> {
+    use std::path::{Component, Path};
+    if names.is_empty() || names.len() > 32 {
+        return Ok(None);
+    }
+    let root = engine.root();
+    let mut paths = Vec::new();
+    for name in names {
+        let Some((path, suffix)) = name.trim().rsplit_once(':') else {
+            return Ok(None);
+        };
+        let Some((lo, hi)) = suffix.split_once('-') else {
+            return Ok(None);
+        };
+        if path.is_empty()
+            || path.contains([':', '\\', ','])
+            || path.split_whitespace().count() != 1
+            || !Path::new(path)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+            || lo.parse::<u32>().is_err()
+            || hi.parse::<u32>().is_err()
+        {
+            return Ok(None);
+        }
+        paths.push(root.join(path));
+    }
+    let listing = crate::walk::list_selected(root, paths)?;
+    let mut selected = Engine::for_command(root)?;
+    let (files, _, _) = store::refresh(&[], &listing);
+    selected.graph = crate::graph::Graph::new(files);
+    let result = render(&selected, names, session, limit, prior.clone());
+    if selected.changed.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(None);
+    }
+    result.map(Some)
 }
 
 fn resolve(engine: &Engine, name: &str) -> Result<Vec<(u32, Span)>> {

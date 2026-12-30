@@ -75,8 +75,15 @@ def main():
     p.add_argument(
         "--rust-only", action="store_true", help="Run all three arms on Rust only"
     )
+    p.add_argument(
+        "--shared-session",
+        action="store_true",
+        help="Use Mapout 0.1.2 packed history with --project",
+    )
     p.add_argument("--project", choices={**TASKS, **EXTRA, **multilang.TASKS})
     a = p.parse_args()
+    if a.shared_session and not a.project:
+        p.error("--shared-session requires --project")
     if a.rust_only and a.rust_followup:
         p.error("--rust-only requires fresh controls")
     if a.rust_only:
@@ -110,6 +117,11 @@ def main():
         tasks = {a.project: {**TASKS, **EXTRA, **multilang.TASKS}[a.project]}
         HINT["mapout"] = (
             "Use preindexed mapout find --pack NAME... once for existing target symbols. Read only gaps."
+        )
+    if a.shared_session:
+        HINT["mapout"] = (
+            "Use preindexed mapout find --pack --session edit NAME... once for existing target symbols. "
+            "For missing source use mapout find --session edit path:LO-HI to skip seen lines."
         )
     if a.full_graph:
         HINT["mapout"] = (

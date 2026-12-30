@@ -62,7 +62,13 @@ pub fn is_env_file(name: &str) -> bool {
 
 fn regex(pattern: &str) -> Regex {
     // Patterns are constants covered by tests, so this never fails at runtime.
-    Regex::new(pattern).unwrap_or_else(|e| unreachable!("bad built-in pattern: {e}"))
+    // The default lazy DFA cache cannot hold the start states for the
+    // large bounded Unicode patterns and falls back to slower scans.
+    // This is a ceiling. Small expressions only allocate what they use.
+    regex::RegexBuilder::new(pattern)
+        .dfa_size_limit(4 << 20)
+        .build()
+        .unwrap_or_else(|e| unreachable!("bad built-in pattern: {e}"))
 }
 
 /// Cheap test that lets most text skip the full patterns.

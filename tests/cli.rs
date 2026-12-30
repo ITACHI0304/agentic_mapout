@@ -1293,3 +1293,87 @@ fn packed_session_resumes_a_truncated_body_without_losing_lines() {
         );
     }
 }
+
+#[test]
+fn explicit_ranges_use_only_selected_files_and_preserve_the_full_index() {
+    let p = project(
+        "=== src/lib.py
+def example(): return 17
+=== src/helper.py
+def helper(): return 123
+=== other/file.py
+def other(): return 99
+",
+    );
+    let index = p.root().join(".mapout/index.bin");
+    let ranges = [
+        "find",
+        "--session",
+        "first",
+        "src/lib.py:1-1",
+        "src/helper.py:1-1",
+    ];
+    let out = run(p.root(), &ranges);
+    let s = text(&out.stdout);
+    assert!(s.contains("return 17") && s.contains("return 123"), "{s}");
+    assert!(!index.exists());
+    assert!(text(&run(p.root(), &["find", "other"]).stdout).contains("other/file.py"));
+    let bytes = std::fs::read(&index).unwrap();
+    p.write("src/.gitignore", "helper.py\n");
+    p.write("src/lib.py", "def example(): return 18\n");
+    let out = run(
+        p.root(),
+        &[
+            "find",
+            "--session",
+            "second",
+            "src/lib.py:1-1",
+            "src/helper.py:1-1",
+        ],
+    );
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("return 18") && !s.contains("return 123") && s.contains("not indexed"),
+        "{s}"
+    );
+    assert_eq!(bytes, std::fs::read(index).unwrap());
+}
+
+#[test]
+fn cpp_multi_type_pack_keeps_constructor_locations_and_fixture_headers() {
+    let p = project(
+        "=== pool.hpp
+class Pool {
+ public:
+    Pool();
+};
+class Holder {
+ public:
+    int id;
+};
+=== pool.cc
+#include \"pool.hpp\"
+Pool::Pool() { int expensive_detail = 42; }
+=== pool_test.cc
+namespace Store {
+class PoolTest : public testing::Test {};
+TEST_F(PoolTest, Start) {
+    Pool p;
+}
+}
+",
+    );
+    let out = run(p.root(), &["find", "--pack", "Pool", "Holder"]);
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("pool.cc:2")
+            && !s.contains("expensive_detail")
+            && s.contains("namespace Store")
+            && s.contains("class PoolTest")
+            && s.contains("TEST_F(PoolTest, Start)"),
+        "{s}"
+    );
+    assert!(
+        text(&run(p.root(), &["find", "--pack", "pool.cc:2"]).stdout).contains("expensive_detail")
+    );
+}

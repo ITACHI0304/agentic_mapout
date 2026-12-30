@@ -518,7 +518,9 @@ fn supporting_lines(
             }
             if (matches!(lang, Lang::Go | Lang::Java) && line.starts_with("package "))
                 || (grouped && (line.contains('"') || line.trim() == ")"))
-                || (lang == Lang::JavaScript && line.starts_with("module.exports = "))
+                || (lang == Lang::JavaScript
+                    && (line.starts_with("module.exports = ")
+                        || matches!(line.trim(), "'use strict';" | "\"use strict\";")))
                 || ["from ", "import ", "use ", "#include ", "#!["]
                     .iter()
                     .any(|p| line.starts_with(p))
@@ -676,37 +678,40 @@ fn local_context(engine: &Engine, file: u32, text: &str, spans: &[Span], page: &
 fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
     use std::path::Path;
     let g = engine.graph();
-    let mut names = FxHashSet::default();
+    let mut names = rustc_hash::FxHashMap::default();
     for span in spans.iter().take(BLOCKS) {
         let file = g.file(span.id.file);
         let Some(stem) = Path::new(&file.path).file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
+        let mut add = |name| {
+            names.entry(name).or_insert(span.priority);
+        };
         match file.lang {
             Lang::Go => {
-                names.insert(format!("{stem}_test.go"));
+                add(format!("{stem}_test.go"));
             }
             Lang::Java => {
-                names.insert(format!("Test{stem}.java"));
-                names.insert(format!("{stem}Test.java"));
+                add(format!("Test{stem}.java"));
+                add(format!("{stem}Test.java"));
             }
             Lang::C => {
-                names.insert(format!("{stem}_test.c"));
-                names.insert(format!("test_{stem}.c"));
+                add(format!("{stem}_test.c"));
+                add(format!("test_{stem}.c"));
             }
             Lang::Cpp => {
                 for ext in ["cc", "cpp", "cxx"] {
-                    names.insert(format!("{stem}_test.{ext}"));
+                    add(format!("{stem}_test.{ext}"));
                 }
             }
             Lang::TypeScript | Lang::Tsx | Lang::JavaScript => {
                 for ext in ["ts", "tsx", "js"] {
-                    names.insert(format!("{stem}.test.{ext}"));
-                    names.insert(format!("{stem}.spec.{ext}"));
+                    add(format!("{stem}.test.{ext}"));
+                    add(format!("{stem}.spec.{ext}"));
                 }
             }
             Lang::Python => {
-                names.insert(format!("test_{stem}.py"));
+                add(format!("test_{stem}.py"));
             }
             _ => {}
         }
@@ -714,17 +719,23 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
     if names.is_empty() || page.room() < 64 {
         return;
     }
-    for (i, f) in engine
+    // When the budget is tight, spend it on tests for the first
+    // requested source instead of whichever filename sorts first.
+    let mut candidates: Vec<_> = engine
         .files()
         .iter()
         .enumerate()
-        .filter(|(i, f)| {
-            f.skipped.is_none()
-                && names.contains(f.path.rsplit('/').next().unwrap_or_default())
-                && !spans.iter().any(|s| s.id.file as usize == *i)
+        .filter_map(|(i, f)| {
+            let priority = names.get(f.path.rsplit('/').next()?)?;
+            (f.skipped.is_none() && !spans.iter().any(|s| s.id.file as usize == i))
+                .then_some((*priority, i, f))
         })
-        .take(2)
-    {
+        .collect();
+    candidates.sort_unstable_by_key(|&(priority, i, _)| (priority, i));
+    for (_, i, f) in candidates.into_iter().take(2) {
+        if page.room() < 64 {
+            break;
+        }
         let Some(text) = engine.current(i as u32) else {
             continue;
         };
@@ -762,8 +773,17 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
         let targets: FxHashSet<_> = spans.iter().take(BLOCKS).map(|s| g.name(s.id)).collect();
         let mut fallback = Vec::new();
         let mut anchors = Vec::new();
+        let mut fixtures = Vec::new();
         let mut current = None;
         for (n, line) in text.lines().enumerate() {
+            if f.lang == Lang::Cpp
+                && fixtures.len() < 3
+                && line.len() <= 120
+                && (line.starts_with("namespace ") && line.ends_with('{')
+                    || line.starts_with("class ") && line.contains("testing::Test"))
+            {
+                fixtures.push(format!("{} {line}", n + 1));
+            }
             if line.starts_with("class ")
                 || line.starts_with("TEST(")
                 || line.starts_with("TEST_F(")
@@ -796,6 +816,11 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
             anchors = fallback;
         }
         if !anchors.is_empty() {
+            if !fixtures.is_empty() {
+                anchors.retain(|a| !fixtures.contains(a));
+                fixtures.extend(anchors);
+                anchors = fixtures;
+            }
             page.list(
                 &format!("possible tests {}:", shown(&f.path)),
                 &anchors,
@@ -912,7 +937,8 @@ fn compact_spans(
         }
     }
     // A field with the same short name as a requested C/C++ type
-    // belongs in the location list. Keep overloads and constructors.
+    // belongs in the location list. For a batch of types, also keep
+    // out-of-line constructors by location so test anchors can fit.
     let native_types: FxHashSet<_> = merged
         .iter()
         .filter(|s| {
@@ -937,8 +963,17 @@ fn compact_spans(
             let local = def
                 .parent
                 .is_some_and(|parent| g.file(s.id.file).defs[parent as usize].kind.is_callable());
+            let constructor = native_types.len() > 1
+                && g.file(s.id.file).lang == Lang::Cpp
+                && def.kind.is_callable()
+                && def
+                    .owner
+                    .is_some_and(|owner| g.file(s.id.file).type_name(owner) == g.name(s.id));
             let secondary_native = native_types.contains(&(g.file(s.id.file).lang, g.name(s.id)))
-                && (local || def.kind == crate::facts::Kind::Field);
+                && (local
+                    || constructor
+                    || def.kind == crate::facts::Kind::Field
+                    || (native_types.len() > 1 && def.kind == crate::facts::Kind::Var));
             if secondary_native
                 || (lang == Lang::Java && native_tests.contains(g.name(s.id)))
                 || secondary_go

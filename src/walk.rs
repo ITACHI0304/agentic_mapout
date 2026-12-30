@@ -212,6 +212,12 @@ fn rules_for(
 }
 
 pub fn list(root: &Path) -> Result<Listing> {
+    list_selected(root, Vec::new())
+}
+
+/// For explicit source ranges only visit ancestors and named files. Keep
+/// normal ignore handling and link checks at every level of the walk.
+pub(crate) fn list_selected(root: &Path, paths: Vec<PathBuf>) -> Result<Listing> {
     std::fs::read_dir(root).with_context(|| format!("cannot read {}", root.display()))?;
     // Keep file discovery local to each worker. Only merge once on exit.
     struct Batch<'a> {
@@ -238,6 +244,9 @@ pub fn list(root: &Path) -> Result<Listing> {
         .follow_links(false)
         .hidden(false)
         .filter_entry(move |e| {
+            if !paths.is_empty() && !paths.iter().any(|path| path.starts_with(e.path())) {
+                return false;
+            }
             if is_foreign(e) {
                 return false;
             }
