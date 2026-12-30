@@ -14,7 +14,7 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-CLI queries run locally and exit when complete. Your agent can keep an MCP server running between calls. Mapout supports **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. All eight languages have two rounds of coding trials on the 0.1.0 native executable. Results for one language may not carry over to another.
+CLI queries run locally and exit when complete. Your agent can keep an MCP server running between calls. Mapout supports **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. See the benchmark section for task-specific results across all eight languages.
 
 [Install](#one-time-setup) · [Agent workflows](#what-the-agent-sees) · [Command reference](#commands) · [Privacy](#your-files-and-secrets) · [Memory](#disk-and-memory) · [Benchmarks](#results)
 
@@ -22,7 +22,7 @@ CLI queries run locally and exit when complete. Your agent can keep an MCP serve
 
 Install Mapout from a GitHub release in the root of the project you want to map. The installer downloads one native executable, verifies its SHA-256 checksum and runs `mapout init` for your agents. It leaves your shell PATH and application dependencies unchanged.
 
-**Access** · This repository is private. Use [GitHub CLI](https://cli.github.com/) with an account that can read `ITACHI0304/agentic_mapout`. If you haven’t signed in, run `gh auth login` once. You can check access with `gh repo view ITACHI0304/agentic_mapout`. Only run an installer from a repository you trust.
+**Access** · This repository is private. You need repository access or a trusted copy of the release files. [Install without gh](#install-without-gh) from browser downloads, or use [GitHub CLI](https://cli.github.com/) with an account that can read `ITACHI0304/agentic_mapout`. If you haven’t signed in, run `gh auth login` once. You can check access with `gh repo view ITACHI0304/agentic_mapout`. Only run an installer from a repository you trust.
 
 ### macOS and Linux
 
@@ -52,6 +52,32 @@ Run this in the project root on Windows x64.
 .\.mapout\bin\mapout.exe map --limit 400
 ```
 
+### Install without gh
+
+Sign in to GitHub in your browser. Save [install.sh](install.sh) for macOS or Linux, or [install.ps1](install.ps1) for Windows using **Download raw file**. From the [latest release](https://github.com/ITACHI0304/agentic_mapout/releases/latest), download the archive below **and** its companion file ending in `.sha256`. Keep all three files together in Downloads. Leave the archive compressed.
+
+| Computer | Archive |
+|---|---|
+| Mac with Apple silicon | `mapout-aarch64-apple-darwin.tar.gz` |
+| Intel Mac | `mapout-x86_64-apple-darwin.tar.gz` |
+| Linux x64 | `mapout-x86_64-unknown-linux-musl.tar.gz` |
+| Linux ARM64 | `mapout-aarch64-unknown-linux-musl.tar.gz` |
+| Windows x64 | `mapout-x86_64-pc-windows-msvc.tar.gz` |
+
+From the project root, run the command for your system. Offline mode verifies the checksum, installs the binary and runs agent setup without network access.
+
+**macOS or Linux**
+
+```sh
+sh "$HOME/Downloads/install.sh" --offline
+```
+
+**Windows PowerShell**
+
+```powershell
+& "$HOME\Downloads\install.ps1" -Offline
+```
+
 ### Start using Mapout
 
 Open the project in your agent, restart the client if it was already running, and approve project trust or the MCP server if prompted. Ask **“Use Mapout to identify the entry points, trace one request and show the relevant tests.”** The first query builds an index. Later queries check the working tree for changes.
@@ -72,8 +98,6 @@ The examples below use `mapout` as shorthand for the local executable above. Age
 If you already cloned Mapout next to your project, review [install.sh](install.sh) or [install.ps1](install.ps1). From your target project, run `sh ../agentic_mapout/install.sh` or `& ..\agentic_mapout\install.ps1` in PowerShell to download the latest release.
 
 On Unix, use `sh ../agentic_mapout/install.sh --help` to see all options. Add `--no-init` to skip agent configuration, or `--global` to install in `~/.local/bin`. For a terminal-only installation on Windows, set `$env:MAPOUT_NO_INIT = '1'` before installation and clear it afterward with `Remove-Item Env:MAPOUT_NO_INIT`.
-
-For an offline installation, transfer the matching archive and checksum from [GitHub Releases](https://github.com/ITACHI0304/agentic_mapout/releases/latest). Verify the checksum before extracting the executable into `.mapout/bin/`, then run it with `init` from your project root.
 
 To build from a sibling checkout with Rust 1.90+ and Cargo, run the following in your project.
 
@@ -127,6 +151,17 @@ The CLI equivalent uses the local executable. The map is a ranked text outline.
 ```
 
 Starting in 0.1.2, add `--session ID` to `--pack` to track the definition lines delivered by the pack. Sample imports, tests and call hints can recur. For explicit ranges, use the same ID without `--pack`. Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files. The examples below abbreviate the executable path as `mapout`.
+
+**Token brake on main** · The v0.1.2 release predates this option. Build from the main checkout using the Cargo instructions above to try it. Start each edit with one batched read and reuse its ID only for missing evidence.
+
+```sh
+.mapout/bin/mapout find --pack --session fix-42 --brake 3000 Store.get Store.save
+.mapout/bin/mapout find --session fix-42 src/store.py:80-100
+```
+
+MCP agents can call `find` with `{"name":"Store.get Store.save","pack":true,"session":"fix-42","brake":3000}`. The CLI and MCP share an estimated output allowance across serial reads. Repeating the cap keeps prior spend. The per-call `--limit` (MCP `budget`) still applies. Mapout skips identical blocks of supporting hints while keeping explicit source ranges available.
+
+When fewer than 50 estimated tokens remain, the next read returns a short stop message outside the allowance. Stop retrying. If evidence is missing, raise the total with the same ID, for example `--brake 4500`. This controls Mapout session output only. The agent controls its calls, shell commands and full model context. Cache deletion or eviction can reset the allowance.
 
 `mapout remove --dry-run` previews cleanup. `mapout remove` removes managed configuration, the index and session history. The installed program stays in place.
 
@@ -193,7 +228,7 @@ For Python, JavaScript and TypeScript, `complete list` means that occurrences of
 
 ## Disk and memory
 
-The installer downloads only your platform’s archive. The unpacked v0.1.2 executable is approximately **15–16.3 MB**. The index size depends on the repository. The session cache keeps the last 512 ranges across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers and fingerprints, without source text, paths or raw session IDs.
+The installer downloads only your platform’s archive. The unpacked v0.1.2 executable is approximately **15–16.3 MB**. The index size depends on the repository. The session cache keeps the last 512 records across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers, counters and fingerprints, without source text, paths or raw session IDs.
 
 | Project | Index on disk | Initial indexing peak RAM | Warm CLI peak RAM | MCP RAM after 21 queries |
 |---|---:|---:|---:|---:|
@@ -226,11 +261,20 @@ Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find 
 
 ### How much context does a shared session save?
 
+On main, a [replay of 32 serial packed reads](bench/agent/brake-replay.csv) compared session history alone against the same reads with the brake enabled. Output fell from **54,591 to 51,224 bytes** (6.2%). Six repositories had repeated hints. The other two had one read each. The cap was set high enough to avoid truncation. Every nonblank line from the control appeared in the current or an earlier response.
+
+A [separate check](bench/agent/brake-overlap.csv) forced an early stop at 50 estimated tokens, then raised the cap and verified coverage of a 20-line range in each repository. Reproduce both checks from the project root using clean pinned checkouts under `$REPOS` and a release build from main.
+
+```sh
+python3.13 bench/agent/brake_replay.py "$REPOS" target/release/mapout
+python3.13 bench/agent/session_overlap.py "$REPOS" target/release/mapout --brake
+```
+
 In 0.1.2 we tested a packed definition followed by a deliberately overlapping 20-line request in each of eight repositories. Across all eight, the follow-ups returned **1,456 bytes instead of 5,502** when they shared a session. Combined output fell **15.0%** including the initial reads. The first responses were identical, and every requested nonblank line appeared in the combined responses. This measures CLI output volume. Actual model token savings depend on how the agent reads code.
 
 [Reproduce the overlap checks](bench/agent/session_overlap.py) · [Per-repository output sizes](bench/agent/session-overlap.csv)
 
-### Eight-language native benchmark
+### Eight-language native benchmark (0.1.0)
 
 We used the Mapout 0.1.0 executable and ran two fresh Astra 6.3 medium rounds on ripgrep, RocksDB, CPython, VS Code, React, Redis, Go and Lucene. Every tool passed all 16 focused edit checks.
 

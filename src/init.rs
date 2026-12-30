@@ -31,7 +31,7 @@ const BLOCK: &str = "<!-- mapout:start -->
 Mapout checks current files. Links without `?` are proven.
 `map` layout, `impact` callers, `surface` routes.
 `find NAME`, `find Class.method`, `find path:line` uses.
-Locate with --nav. Edit via `mapout find --pack --session ID NAME...` once. Fill gaps with `mapout find --session ID path:1-20`. Use one ID per task. Grep for literals. Stop at `complete list`.
+--nav locates. Edit via `mapout find --pack --session ID --brake 3000 NAME...` once. Fill gaps with `mapout find --session ID path:1-20`. One ID/task. Stop on brake. Grep for literals. Stop at `complete list`.
 <!-- mapout:end -->";
 
 const PLUGIN: &str = "{\n  \"name\": \"mapout\"\n}\n";

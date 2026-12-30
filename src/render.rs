@@ -103,6 +103,7 @@ pub struct Page {
     used: usize,
     limit: usize,
     notes: Vec<String>,
+    hint_blocks: Option<Vec<std::ops::Range<usize>>>,
 }
 
 impl Page {
@@ -112,6 +113,7 @@ impl Page {
             used: 0,
             limit: tokens.max(MIN_LIMIT).saturating_mul(7) / 2,
             notes: Vec::new(),
+            hint_blocks: None,
         }
     }
 
@@ -120,12 +122,42 @@ impl Page {
         (self.limit - NOTE).saturating_sub(self.used + 1)
     }
 
+    pub(crate) fn begin_hints(&mut self) {
+        self.hint_blocks = Some(Vec::new());
+    }
+
+    /// Keep each labelled block atomic. Deleting from the end preserves
+    /// earlier offsets, including those after multibyte source text.
+    pub(crate) fn filter_hints(&mut self, mut repeat: impl FnMut(&str) -> bool) {
+        let mut skipped = false;
+        for block in self
+            .hint_blocks
+            .take()
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+        {
+            let text = &self.text[block.clone()];
+            if text.len() > 48 && repeat(text) {
+                self.used -= cost(text);
+                self.text.replace_range(block, "");
+                skipped = true;
+            }
+        }
+        if skipped {
+            self.note("hints already shown".into());
+        }
+    }
+
     /// Adds a line if it fits.
     pub fn line(&mut self, line: &str) -> bool {
         let line = emit(line);
         let size = cost(&line);
         let fits = size <= self.room();
         if fits {
+            if let Some(blocks) = &mut self.hint_blocks {
+                blocks.push(self.text.len()..self.text.len() + line.len() + 1);
+            }
             self.text.push_str(&line);
             self.text.push('\n');
             self.used = self.used.saturating_add(size + 1);

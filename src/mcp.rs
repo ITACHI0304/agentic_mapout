@@ -21,7 +21,7 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "find",
-        description: "NAME Class.method path:line (spaces). nav, lines regex, body, guesses. Edit with pack + session ID. Reuse ID for path:1-20.",
+        description: "NAME Class.method path:line (spaces). nav, lines regex, body, guesses. pack + session + brake 3000. Reuse ID.",
         fields: &[
             ("name", "string"),
             ("body", "boolean"),
@@ -29,6 +29,7 @@ const SPECS: [Spec; 4] = [
             ("nav", "boolean"),
             ("lines", "string"),
             ("session", "string"),
+            ("brake", "integer"),
             ("guesses", "boolean"),
         ],
     },
@@ -70,6 +71,18 @@ impl Spec {
             return Err("Provide name as a string, e.g. Class.method".into());
         }
         for (key, v) in args {
+            if key == "brake" && self.name == "find" {
+                if !args.contains_key("session")
+                    || !v
+                        .as_u64()
+                        .is_some_and(|n| (50..=u32::MAX as u64).contains(&n))
+                {
+                    return Err(
+                        "brake requires session and an integer from 50 to 4294967295".into(),
+                    );
+                }
+                continue;
+            }
             if key == "budget" {
                 if !v.as_u64().is_some_and(|n| (50..=20000).contains(&n)) {
                     return Err("Set budget to an integer from 50 to 20000".into());

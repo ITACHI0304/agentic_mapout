@@ -54,6 +54,9 @@ enum Command {
         /// for definitions, then omit --pack to read path:LO-HI ranges.
         #[arg(long, value_name="ID", conflicts_with_all=["edit","body","guesses","json"])]
         session: Option<String>,
+        /// Total estimated output tokens for this session. Raise to resume.
+        #[arg(long, requires="session",value_parser=clap::value_parser!(u32).range(50..))]
+        brake: Option<u32>,
         /// Show non-test call lines containing this literal text (single line only)
         #[arg(long = "match", requires = "edit", value_name = "TEXT")]
         call_match: Option<String>,
@@ -155,16 +158,17 @@ fn run(cli: Cli) -> Result<String> {
         Command::Find {
             names,
             session: Some(id),
-            pack: true,
+            pack,
+            brake,
             limit,
             ..
-        } => engine.find_pack_session(&names, &id, limit.limit.unwrap_or(mapout::PACK_LIMIT)),
-        Command::Find {
-            names,
-            session: Some(id),
-            limit,
-            ..
-        } => engine.find_session(&names, &id, limit.limit.unwrap_or(mapout::PACK_LIMIT)),
+        } => engine.find_with_brake(
+            &names,
+            &id,
+            limit.limit.unwrap_or(mapout::PACK_LIMIT),
+            pack,
+            brake,
+        ),
         Command::Find {
             names,
             pack: true,

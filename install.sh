@@ -57,6 +57,12 @@ find_target() {
 }
 
 download() {
+    if [ -n "$offline_dir" ]; then
+        asset="$offline_dir/${1##*/}"
+        [ -f "$asset" ] || fail "missing offline asset: $asset"
+        cp "$asset" "$2" || fail "cannot copy $asset"
+        return
+    fi
     if [ -z "${MAPOUT_BASE_URL:-}" ] && command -v gh >/dev/null 2>&1; then
         if gh release download --repo ITACHI0304/agentic_mapout --pattern "${1##*/}" --output "$2"; then
             [ -s "$2" ] && return 0
@@ -93,19 +99,22 @@ check_target() {
 
 main() {
     global=no
+    offline_dir=""
     run_init=yes
     for option in "$@"; do
         case "$option" in
             --help|-h)
-                printf '%s\n' 'Usage: sh install.sh [--global] [--no-init]' \
+                printf '%s\n' 'Usage: sh install.sh [--global] [--no-init] [--offline]' \
                     'Default: install or update .mapout/bin/mapout and configure this project.' \
+                    '--offline  use archive and checksum beside install.sh' \
                     '--global   install to ~/.local/bin' \
                     '--no-init  skip agent configuration'
                 return 0
                 ;;
+            --offline) offline_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P) ;;
             --global) global=yes ;;
             --no-init) run_init=no ;;
-            *) fail "unknown option: $option (known: --global, --no-init)" ;;
+            *) fail "unknown option: $option (known: --global, --no-init, --offline)" ;;
         esac
     done
 
@@ -142,7 +151,7 @@ main() {
     fi
     work=$(mktemp -d "$dir/.mapout-install.XXXXXX")
 
-    printf 'Downloading %s\n' "$archive"
+    printf 'Preparing %s\n' "$archive"
     download "$BASE_URL/$archive" "$work/$archive" ||
         fail "could not download $BASE_URL/$archive
 Check repository access with gh auth status and confirm a release exists for $target. Nothing was installed."

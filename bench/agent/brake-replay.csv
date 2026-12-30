@@ -1,0 +1,9 @@
+project,packs,session_bytes,brake_bytes
+ripgrep,1,2963,2963
+rocksdb,7,11435,10842
+cpython,3,12446,12245
+vscode,5,7322,6221
+react,1,850,850
+redis,9,4849,4375
+go,2,8752,8578
+lucene,4,5974,5150

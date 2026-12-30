@@ -81,7 +81,12 @@ def main():
         help="Use Mapout 0.1.2 packed history with --project",
     )
     p.add_argument("--project", choices={**TASKS, **EXTRA, **multilang.TASKS})
+    p.add_argument("--brake", action="store_true")
     a = p.parse_args()
+    if a.brake and a.shared_session:
+        p.error("choose one session workflow")
+    if a.brake and not a.project:
+        p.error("--brake requires --project")
     if a.shared_session and not a.project:
         p.error("--shared-session requires --project")
     if a.rust_only and a.rust_followup:
@@ -122,6 +127,11 @@ def main():
         HINT["mapout"] = (
             "Use preindexed mapout find --pack --session edit NAME... once for existing target symbols. "
             "For missing source use mapout find --session edit path:LO-HI to skip seen lines."
+        )
+    if a.brake:
+        HINT["mapout"] = (
+            "Use preindexed mapout find --pack --session edit --brake 3000 NAME... once for existing target symbols. "
+            "For missing source use mapout find --session edit path:LO-HI. Stop on brake."
         )
     if a.full_graph:
         HINT["mapout"] = (

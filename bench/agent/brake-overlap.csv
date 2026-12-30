@@ -1,0 +1,9 @@
+project,name,first_bytes,range_bytes,shared_range_bytes,repeated_pack_bytes
+ripgrep,ByteSet,2963,666,23,23
+rocksdb,Slice,5065,632,124,136
+cpython,DictReader,2457,712,107,23
+vscode,findFirst,1407,838,366,22
+react,getComments,850,614,76,23
+redis,listJoin,562,463,173,23
+go,Diff,6117,781,346,24
+lucene,interleave,2185,796,241,23

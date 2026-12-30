@@ -283,6 +283,9 @@ pub(crate) fn find_edit(
     if left > 0 {
         page.note(format!("{} omitted", count(left, "source block")));
     }
+    if history.as_ref().is_some_and(|(_, prior)| prior.braked()) {
+        page.begin_hints();
+    }
     if pack && !partial && left == 0 {
         test_anchors(engine, &merged, &mut page);
         cargo_hints(engine, &merged, &mut page);
@@ -293,6 +296,9 @@ pub(crate) fn find_edit(
         examples(engine, &merged, &seen, needle, &mut page, pack, last_source);
     } else if needle.is_some() {
         page.note("call search skipped".into());
+    }
+    if let Some((_, prior)) = history {
+        prior.filter_hints(&mut page);
     }
     if !alternatives.is_empty() {
         let omitted = page.list("other definitions:", &alternatives, ", ", 480);

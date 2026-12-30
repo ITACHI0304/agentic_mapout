@@ -184,7 +184,7 @@ impl Engine {
         session: &str,
         limit: usize,
     ) -> Result<String> {
-        session::find(self, names, session, limit, false)
+        session::find(self, names, session, limit, false, None)
     }
 
     /// Include packed edit context and share delivered definitions with session reads.
@@ -194,7 +194,19 @@ impl Engine {
         session: &str,
         limit: usize,
     ) -> Result<String> {
-        session::find(self, names, session, limit, true)
+        session::find(self, names, session, limit, true, None)
+    }
+
+    /// Set or reuse a cumulative output budget across serial session reads.
+    pub fn find_with_brake(
+        &mut self,
+        names: &[String],
+        session: &str,
+        limit: usize,
+        pack: bool,
+        brake: Option<u32>,
+    ) -> Result<String> {
+        session::find(self, names, session, limit, pack, brake)
     }
 
     /// The same for scripts: an object for one name, a list for several.
@@ -305,6 +317,7 @@ impl Engine {
                         session,
                         budget(PACK_LIMIT),
                         is_set("pack"),
+                        args.get("brake").and_then(Value::as_u64).map(|n| n as u32),
                     );
                 }
                 if is_set("pack") {

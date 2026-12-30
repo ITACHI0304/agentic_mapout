@@ -47,6 +47,19 @@ for _ in 1 2; do
         sh "$here/install.sh"
     fi
 done
+# Offline updates must use the files beside the script, even with a broken mirror.
+export MAPOUT_BASE_URL=http://127.0.0.1:1
+cp "$here/install.sh" "$here/install.ps1" "$work/served/"
+offline_install() {
+    if [ -n "$exe" ]; then
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/served/install.ps1")" -Offline
+    else
+        sh "$work/served/install.sh" --offline
+    fi
+}
+offline_install
+echo invalid > "$work/served/mapout-$target.tar.gz.sha256"
+if offline_install; then echo "bad checksum accepted"; exit 1; fi
 .mapout/bin/mapout$exe find hello | grep "def hello()"
 test -f .mcp.json
 if [ -n "$exe" ]; then

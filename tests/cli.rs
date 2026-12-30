@@ -667,6 +667,9 @@ fn session_returns_source_even_if_history_cannot_be_written() {
     let p = small();
     let root = p.root().join("my app");
     std::fs::create_dir(root.join(".mapout/seen.bin")).unwrap();
+    let braked = run(&root, &["find", "--session", "id", "--brake", "200", "one"]);
+    assert!(!braked.status.success());
+    assert!(!text(&braked.stdout).contains("def one"));
     let out = run(&root, &["find", "--session", "id", "one"]);
     assert!(out.status.success());
     let answer = text(&out.stdout);
@@ -1375,5 +1378,93 @@ TEST_F(PoolTest, Start) {
     );
     assert!(
         text(&run(p.root(), &["find", "--pack", "pool.cc:2"]).stdout).contains("expensive_detail")
+    );
+}
+
+#[test]
+fn brake_is_shared_across_cli_and_mcp_and_resumes_only_unseen_lines() {
+    let p = project("=== demo.py\nfirst = 1\nsecond = 2\nthird = 3\n");
+    for args in [
+        vec!["find", "--brake", "50", "first"],
+        vec!["find", "--session", "job", "--brake", "49", "first"],
+    ] {
+        assert!(!run(p.root(), &args).status.success());
+    }
+    let mut command = mapout(p.root());
+    command.arg("mcp");
+    let replies = session(
+        command,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"demo.py:1-1","brake":50}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find","arguments":{"name":"demo.py:1-1","session":"job","brake":50}}}"#,
+        ],
+    );
+    assert!(replies[0].to_string().contains("requires session"));
+    assert!(replies[1].to_string().contains("first = 1"));
+    for extra in [vec![], vec!["--brake", "50"]] {
+        let mut args = vec!["find", "--session", "job", "demo.py:1-3"];
+        args.extend(extra);
+        let answer = text(&run(p.root(), &args).stdout);
+        assert!(answer.contains("Brake: stop"), "{answer}");
+        assert!(!answer.contains("second"));
+    }
+    let read = |id| {
+        text(
+            &run(
+                p.root(),
+                &["find", "--session", id, "--brake", "200", "demo.py:1-3"],
+            )
+            .stdout,
+        )
+    };
+    let answer = read("job");
+    assert!(!answer.contains("first = 1"));
+    assert!(
+        answer.contains("second = 2") && answer.contains("third = 3"),
+        "{answer}"
+    );
+    assert!(read("fresh").contains("first = 1"));
+}
+
+#[test]
+fn brake_skips_identical_hints_but_keeps_changed_imports_and_source() {
+    let source = "package demo\nimport (\n    \"strings\"\n    \"encoding/json\"\n    \"fmt\"\n)\nfunc Alpha() int { return 10 }\nfunc Beta() int { return 11 }\nfunc UseA() int { return Alpha() }\nfunc UseB() int { return Beta() }\n";
+    let p = project(&format!("=== demo.go\n{source}"));
+    let read = |name| {
+        text(
+            &run(
+                p.root(),
+                &[
+                    "find",
+                    "--pack",
+                    "--session",
+                    "go-job",
+                    "--brake",
+                    "3000",
+                    name,
+                ],
+            )
+            .stdout,
+        )
+    };
+    assert!(read("Alpha").contains("encoding/json"));
+    let second = read("Beta");
+    assert!(
+        second.contains("return 11") && second.contains("hints already shown"),
+        "{second}"
+    );
+    assert!(!second.contains("encoding/json"));
+    assert!(second.contains("sample calls: demo.go:10"), "{second}");
+    let imports = text(&run(p.root(), &["read", "--session", "go-job", "demo.go:2-6"]).stdout);
+    assert!(imports.contains("encoding/json"));
+    std::fs::write(
+        p.root().join("demo.go"),
+        source.replace("json", "xml").replace("11", "12"),
+    )
+    .unwrap();
+    let changed = read("Beta");
+    assert!(
+        changed.contains("encoding/xml") && changed.contains("return 12"),
+        "{changed}"
     );
 }

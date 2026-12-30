@@ -1,5 +1,5 @@
 //! Versioned source coverage for serial CLI and MCP reads. Cached records
-//! contain only opaque keys and inclusive ranges, never queries or source.
+//! contain only opaque keys, counters and ranges, never queries or source.
 use crate::{
     Engine,
     facts::Lang,
@@ -10,13 +10,19 @@ use crate::{
 use anyhow::{Result, bail};
 use std::collections::BTreeMap;
 
-const MAX_RANGES: usize = 512;
+const MAX_RECORDS: usize = 512;
 const RECORD: usize = 40;
 const MAGIC: &[u8] = b"seen1\0";
 type Key = [u8; 32];
 type Span = (u32, u32);
 #[derive(Clone, Default)]
-pub(crate) struct Seen(Vec<(Key, Span)>);
+pub(crate) struct Seen {
+    // File keys carry inclusive spans, hint keys carry (0,0), and a
+    // domain-separated task key carries (cap,spent). The latest task
+    // counter is appended last so its own coverage cannot evict it.
+    records: Vec<(Key, (u32, u32))>,
+    task: Option<Key>,
+}
 
 fn key(engine: &Engine, session: &str, file: u32) -> Key {
     let facts = engine.graph().file(file);
@@ -44,18 +50,40 @@ impl Seen {
         self.gaps(key(engine, session, file), span)
     }
     pub(crate) fn record(&mut self, engine: &Engine, session: &str, file: u32, span: Span) {
-        self.0.push((key(engine, session, file), span));
+        self.records.push((key(engine, session, file), span));
     }
 
+    pub(crate) fn braked(&self) -> bool {
+        self.task.is_some()
+    }
+
+    pub(crate) fn filter_hints(&mut self, page: &mut Page) {
+        if let Some(task) = self.task {
+            page.filter_hints(|tail| {
+                // Call relationships are specific to the query, even when
+                // two symbols have the same caller.
+                if tail.starts_with("sample calls:") {
+                    return false;
+                }
+                let key = *blake3::keyed_hash(&task, tail.as_bytes()).as_bytes();
+                let repeat = self.records.contains(&(key, (0, 0)));
+                if !repeat {
+                    self.records.push((key, (0, 0)));
+                }
+                repeat
+            });
+        }
+    }
     fn decode(bytes: &[u8]) -> Self {
         let Some(data) = bytes.strip_prefix(MAGIC) else {
             return Self::default();
         };
-        if data.len() > RECORD * MAX_RANGES || !data.len().is_multiple_of(RECORD) {
+        if data.len() > RECORD * MAX_RECORDS || !data.len().is_multiple_of(RECORD) {
             return Self::default();
         }
-        Self(
-            data.as_chunks::<RECORD>()
+        Self {
+            records: data
+                .as_chunks::<RECORD>()
                 .0
                 .iter()
                 .map(|r| {
@@ -69,11 +97,12 @@ impl Seen {
                     )
                 })
                 .collect(),
-        )
+            task: None,
+        }
     }
     fn encode(&self) -> Vec<u8> {
         let mut data = MAGIC.to_vec();
-        for (key, (a, b)) in &self.0[self.0.len().saturating_sub(MAX_RANGES)..] {
+        for (key, (a, b)) in &self.records[self.records.len().saturating_sub(MAX_RECORDS)..] {
             data.extend(key);
             data.extend(a.to_le_bytes());
             data.extend(b.to_le_bytes());
@@ -82,9 +111,9 @@ impl Seen {
     }
     fn gaps(&self, key: Key, (mut start, end): Span) -> Vec<Span> {
         let mut spans: Vec<_> = self
-            .0
+            .records
             .iter()
-            .filter_map(|(k, s)| (*k == key).then_some(*s))
+            .filter_map(|(k, s)| (*k == key && s.0 > 0 && s.0 <= s.1).then_some(*s))
             .collect();
         spans.sort_unstable();
         let mut gaps = vec![];
@@ -110,13 +139,40 @@ pub(super) fn find(
     session: &str,
     limit: usize,
     pack: bool,
+    brake: Option<u32>,
 ) -> Result<String> {
     if session.trim().is_empty() || session.len() > 128 {
         bail!("use a unique session ID of 1 to 128 bytes")
     }
     let path = store::index_dir(engine.root()).join("seen.bin");
-    let prior =
+    let mut prior =
         store::read_cache(&path, 24 * 1024).map_or_else(Seen::default, |b| Seen::decode(&b));
+    // Domain separation keeps counters distinct from coverage and hint keys.
+    let mut hash = blake3::Hasher::new_derive_key("mapout task brake v1");
+    hash.update(engine.root().as_os_str().as_encoded_bytes())
+        .update(&[0])
+        .update(session.as_bytes());
+    let task = *hash.finalize().as_bytes();
+    let previous = prior
+        .records
+        .iter()
+        .find(|(k, _)| *k == task)
+        .map(|(_, pair)| *pair);
+    let cap = brake.or(previous.map(|p| p.0));
+    let spent = previous.map_or(0, |p| p.1);
+    let mut limit = limit;
+    if let Some(cap) = cap {
+        if cap < crate::render::MIN_LIMIT as u32 {
+            bail!("brake must be at least 50")
+        }
+        let remaining = cap.saturating_sub(spent) as usize;
+        if remaining < crate::render::MIN_LIMIT {
+            return Ok("Brake: stop. Raise brake to resume.\n".into());
+        }
+        prior.task = Some(task);
+        prior.records.retain(|(k, _)| *k != task);
+        limit = limit.min(remaining);
+    }
     // Refresh retries must not count the discarded attempt as delivered.
     let render_full = |e: &Engine| {
         if pack {
@@ -128,13 +184,20 @@ pub(super) fn find(
             render(e, names, session, limit, prior.clone())
         }
     };
-    let (mut page, next) =
+    let (mut page, mut next) =
         if !pack && let Some(result) = ranges_only(engine, names, session, limit, &prior)? {
             result
         } else {
             engine.settled(render_full)?
         };
-    if next.0.len() > prior.0.len()
+    if let Some(cap) = cap {
+        let output = page.finish();
+        let cost = u32::try_from(crate::render::tokens(&output)).unwrap_or(u32::MAX);
+        next.records.push((task, (cap, spent.saturating_add(cost))));
+        store::save_cache(engine.root(), &path, &next.encode())?;
+        return Ok(output);
+    }
+    if next.records.len() > prior.records.len()
         && store::save_cache(engine.root(), &path, &next.encode()).is_err()
     {
         page.note("history unavailable, lines may repeat".into());
@@ -330,13 +393,13 @@ fn render(
                 for n in a..=b {
                     if !page.line(lines[(n - 1) as usize]) {
                         if n > a {
-                            seen.0.push((key, (a, n - 1)))
+                            seen.records.push((key, (a, n - 1)))
                         }
                         page.note(format!("omitted from line {n}, retry with higher limit"));
                         break 'files;
                     }
                 }
-                seen.0.push((key, (a, b)));
+                seen.records.push((key, (a, b)));
             }
         }
     }

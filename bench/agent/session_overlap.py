@@ -34,6 +34,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
     parser.add_argument("binary", type=Path)
+    parser.add_argument(
+        "--brake", action="store_true", help="Also check cap, stop and resume"
+    )
     args = parser.parse_args()
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(
@@ -64,7 +67,8 @@ def main():
         scope = f"{path}:{line - 4}-{line + 15}"
         plain = read("--pack", name)
         standalone = read("--session", uuid.uuid4().hex, scope)
-        shared = read("--pack", "--session", task, name)
+        brake = ["--brake", "3000"] if args.brake else []
+        shared = read("--pack", "--session", task, *brake, name)
         follow = read("--session", task, scope)
         repeat = read("--pack", "--session", task, name)
         assert plain == shared and b"already shown" in follow, (project, follow[:100])
@@ -73,6 +77,18 @@ def main():
         for source in (root / path).read_bytes().splitlines()[line - 5 : line + 15]:
             if source.strip() and source not in shared and source not in follow:
                 raise ValueError(f"missing source in {project}")
+        if args.brake:
+            # Force a stop on a separate task. A higher cap must recover
+            # every line that did not fit in the initial response.
+            session = ["--session", uuid.uuid4().hex]
+            first = read(*session, "--brake", "50", scope)
+            stopped = read(*session, "--brake", "50", scope)
+            if not stopped.startswith(b"Brake: stop") or b"Brake:" in first:
+                raise ValueError(f"brake did not stop in {project}")
+            resumed = read(*session, "--brake", "3000", scope)
+            for source in (root / path).read_bytes().splitlines()[line - 5 : line + 15]:
+                if source.strip() and source not in first and source not in resumed:
+                    raise ValueError(f"missing source after resume in {project}")
         writer.writerow(
             [project, name, len(plain), len(standalone), len(follow), len(repeat)]
         )

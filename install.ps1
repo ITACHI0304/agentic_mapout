@@ -5,6 +5,8 @@
 # Set $env:MAPOUT_NO_INIT = 1 first to skip `mapout init`.
 # MAPOUT_BASE_URL replaces the release address, for mirrors and tests.
 
+param([switch]$Offline)
+
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -36,7 +38,10 @@
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
         $file = Join-Path $work $archive
-        if (-not $env:MAPOUT_BASE_URL -and (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)) {
+        if ($Offline) {
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot $archive) -Destination $file
+            Copy-Item -LiteralPath (Join-Path $PSScriptRoot "$archive.sha256") -Destination "$file.sha256"
+        } elseif (-not $env:MAPOUT_BASE_URL -and (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)) {
             & gh release download --repo ITACHI0304/agentic_mapout --pattern $archive --pattern "$archive.sha256" --dir $work
             if ($LASTEXITCODE -ne 0) { throw 'mapout: check GitHub repository access with gh auth status' }
         } else {
