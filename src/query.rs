@@ -21,6 +21,12 @@ pub enum Lookup {
 
 /// Reads `name`, `Outer.name`, `module.name`, `path:line`, `path:name` or a path.
 pub fn look_up(engine: &Engine, query: &str) -> Result<Lookup> {
+    resolve(engine, query, true)
+}
+
+// Candidate searches have their own fallback. Avoid diagnostics that scan
+// skipped files or construct a potentially expensive spelling suggestion.
+pub(crate) fn resolve(engine: &Engine, query: &str, diagnostics: bool) -> Result<Lookup> {
     let g = engine.graph();
     let query = query.trim().trim_matches('`').trim_end_matches("()");
     if query.is_empty() {
@@ -69,7 +75,10 @@ pub fn look_up(engine: &Engine, query: &str) -> Result<Lookup> {
         found = in_crate(g, query);
     }
     if found.is_empty() {
-        bail!(unknown(engine, query));
+        if diagnostics {
+            bail!(unknown(engine, query));
+        }
+        bail!("unresolved symbol");
     }
     Ok(Lookup::Symbols(found))
 }

@@ -9,6 +9,8 @@ pub mod mcp;
 pub mod render;
 pub mod secrets;
 
+mod context;
+pub use context::Request;
 mod edit;
 /// Estimated tokens for batched source and supporting examples.
 pub const PACK_LIMIT: usize = 2200;
@@ -46,6 +48,7 @@ pub struct Engine {
     reopen_after_call: bool,
     listing: walk::Listing,
     ranks: OnceLock<map::Ranks>,
+    matches: std::sync::Mutex<context::Cache>,
     /// A file no longer had its indexed content while an answer was made.
     changed: AtomicBool,
     /// Folder that paths may also be relative to, itself relative to the root.
@@ -87,6 +90,7 @@ impl Engine {
             reopen_after_call: false,
             listing: walk::Listing::default(),
             ranks: OnceLock::new(),
+            matches: Default::default(),
             changed: AtomicBool::new(false),
             folder: String::new(),
         })
@@ -304,8 +308,32 @@ impl Engine {
         let budget = args.get("budget").and_then(Value::as_u64);
         let budget = |default: usize| budget.map_or(default, |b| b.try_into().unwrap_or(default));
         match tool {
-            "map" => self.map(text("path"), budget(MAP_LIMIT)),
+            "map" => self.query(
+                Request::Map(text("path")),
+                text("session"),
+                budget(MAP_LIMIT),
+                None,
+            ),
             "find" => {
+                if let Some(mode) = text("mode") {
+                    if ["nav", "body", "pack", "guesses"].into_iter().any(is_set)
+                        || text("lines").is_some()
+                    {
+                        bail!("mode excludes nav, lines, body, pack and guesses")
+                    }
+                    let name = text("name").unwrap_or_default();
+                    let (request, default) = match mode {
+                        "context" => (Request::Context(name), PACK_LIMIT),
+                        "hybrid" => (Request::Hybrid(name), 1000),
+                        _ => bail!("mode must be context or hybrid"),
+                    };
+                    return self.query(
+                        request,
+                        text("session"),
+                        budget(default),
+                        args.get("brake").and_then(Value::as_u64).map(|n| n as u32),
+                    );
+                }
                 if is_set("nav") || text("lines").is_some() {
                     if is_set("pack")
                         || is_set("guesses")
@@ -356,8 +384,24 @@ impl Engine {
                 };
                 self.find(text("name").unwrap_or(""), options)
             }
-            "impact" => self.impact(text("name"), text("base"), budget(IMPACT_LIMIT)),
-            "surface" => self.surface(budget(SURFACE_LIMIT)),
+            "impact" => self.query(
+                Request::Impact(
+                    &text("name")
+                        .map(str::to_owned)
+                        .into_iter()
+                        .collect::<Vec<_>>(),
+                    text("base"),
+                ),
+                text("session"),
+                budget(IMPACT_LIMIT),
+                None,
+            ),
+            "surface" => self.query(
+                Request::Surface,
+                text("session"),
+                budget(SURFACE_LIMIT),
+                None,
+            ),
             _ => bail!("unknown tool {tool}"),
         }
     }

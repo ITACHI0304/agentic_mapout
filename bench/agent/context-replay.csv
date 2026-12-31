@@ -1,0 +1,9 @@
+project,pack_equal,ranked_hit,hybrid_hit,separate_bytes,shared_bytes
+ripgrep,1,1,1,1656,1408
+rocksdb,1,1,1,5689,5541
+cpython,1,1,1,2218,1762
+vscode,1,1,1,5097,4513
+react,1,1,1,6836,6408
+redis,1,1,1,7924,7643
+go,1,1,1,3360,3138
+lucene,1,1,1,8217,8110

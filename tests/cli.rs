@@ -1521,3 +1521,202 @@ fn a_linked_home_is_still_the_home_folder() {
     assert!(text(&out.stdout).starts_with("one  a.py:1"), "{out:?}");
     assert!(p.root().join("real/work/.mapout").exists());
 }
+
+#[test]
+fn ranked_context_shares_coverage_and_refreshes_after_changes() {
+    let p = project(
+        "=== auth.py
+from os import getenv
+def refreshTokenExpiry():
+    return getenv('TTL')
+def refreshDisplay():
+    return 123
+",
+    );
+    let query = ["context", "fix token expiry", "--session", "issue"];
+    let first = run(p.root(), &query);
+    let body = text(&first.stdout);
+    assert!(
+        body.contains("refreshTokenExpiry") && body.contains("? effects {Environment}"),
+        "{body}"
+    );
+    assert!(!body.contains("return 123"));
+    let again = run(p.root(), &["find", "--session", "issue", "auth.py:2-3"]);
+    assert!(text(&again.stdout).contains("2 lines already shown"));
+    std::fs::write(
+        p.root().join("auth.py"),
+        "def refresh_token_expiry():\n    return 42\n",
+    )
+    .unwrap();
+    assert!(text(&run(p.root(), &query).stdout).contains("return 42"));
+}
+
+#[test]
+fn hybrid_distinguishes_aliases_from_literals_and_shares_only_visible_source() {
+    let p = project(
+        "=== a.py
+def ping(): pass
+=== b.py
+from a import ping as send
+send()
+msg = 'ping'
+password = 'ping_secret'
+=== .env
+API_KEY=ping_config
+",
+    );
+    let out = run(
+        p.root(),
+        &["find", "--hybrid", "ping", "--session", "inspect"],
+    );
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("use b.py:2") && s.contains("? text b.py:3"),
+        "{s}"
+    );
+    assert!(!s.contains("ping_secret") && !s.contains("ping_config"));
+    let out = run(p.root(), &["find", "--session", "inspect", "b.py:2-3"]);
+    let s = text(&out.stdout);
+    assert!(s.contains("send()") && !s.contains("msg ="), "{s}");
+    let out = run(p.root(), &["find", "--hybrid", "not_found_anywhere"]);
+    assert!(text(&out.stdout).contains("No match in search window"));
+}
+
+#[test]
+fn mcp_reports_and_cli_share_a_brake_and_revalidate() {
+    let p = project(
+        "=== a.py
+def ping(): pass
+def start(): ping()
+",
+    );
+    let mut command = mapout(p.root());
+    command.arg("mcp");
+    let replies = session(
+        command,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"ping","mode":"context","session":"edit","brake":50}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"impact","arguments":{"name":"ping","session":"edit"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find","arguments":{"name":"ping","mode":"hybrid","pack":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"find","arguments":{"name":"ping","mode":"hybrid"}}}"#,
+        ],
+    );
+    assert!(replies[0].to_string().contains("def ping"));
+    assert!(replies[1].to_string().contains("Brake: stop"));
+    assert!(replies[2].to_string().contains("mode excludes"));
+    assert!(replies[3].to_string().contains("use a.py:2"));
+    for tool in ["map", "surface", "impact"] {
+        let mut args = vec![tool, "--session", "edit", "--brake", "3000"];
+        if tool == "impact" {
+            args.push("ping");
+        }
+        let first = run(p.root(), &args);
+        assert!(first.status.success(), "{}", text(&first.stderr));
+        assert!(text(&run(p.root(), &args).stdout).contains("Unchanged report"));
+    }
+    std::fs::write(p.root().join("a.py"), "def ping(): return 1\n").unwrap();
+    assert!(text(&run(p.root(), &["map", "--session", "edit"]).stdout).contains("ping"));
+}
+
+#[test]
+fn task_phrase_beats_individual_common_names() {
+    let p = project(
+        "=== a.py
+def get(): pass
+def snapshot(): pass
+def getSnapshot(): return 65
+",
+    );
+    let out = run(p.root(), &["context", "get snapshot", "--limit", "150"]);
+    let s = text(&out.stdout);
+    assert!(s.contains("return 65") && !s.contains("def get()"), "{s}");
+}
+
+#[test]
+fn repeat_task_in_a_live_engine_handles_changed_files_and_shifted_indices() {
+    use mapout::{Engine, Request};
+    let p = project(
+        "=== b.py
+def token_refresh_callback(): return 19
+",
+    );
+    let mut e = Engine::open(p.root()).unwrap();
+    let mut read = || {
+        e.query(
+            Request::Context("fix token refresh"),
+            Some("task"),
+            600,
+            None,
+        )
+        .unwrap()
+    };
+    assert!(read().contains("return 19"));
+    std::fs::write(p.root().join("a.py"), "def unrelated(): return 12\n").unwrap();
+    let second = read();
+    assert!(
+        second.contains("already shown") && !second.contains("return 12"),
+        "{second}"
+    );
+    std::fs::write(
+        p.root().join("b.py"),
+        "def unrelated(): pass\ndef refresh_token_now(): return 23\n",
+    )
+    .unwrap();
+    let third = read();
+    assert!(
+        third.contains("return 23") && !third.contains("return 19"),
+        "{third}"
+    );
+}
+
+#[test]
+fn hybrid_with_a_long_line_does_not_claim_it_was_delivered() {
+    let p = project(
+        "=== data.py
+value = 'needle'
+",
+    );
+    std::fs::write(
+        p.root().join("data.py"),
+        format!("value = 'needle{}'\n", "x".repeat(300)),
+    )
+    .unwrap();
+    let small = run(
+        p.root(),
+        &[
+            "find",
+            "--hybrid",
+            "needle",
+            "--limit",
+            "50",
+            "--session",
+            "id",
+        ],
+    );
+    assert!(text(&small.stdout).contains("? text data.py:1"));
+    let large = run(p.root(), &["find", "--session", "id", "data.py:1-1"]);
+    assert!(text(&large.stdout).contains("needlexxx"));
+}
+
+#[test]
+fn mixed_batch_keeps_existing_targets_when_a_new_api_is_missing() {
+    let p = project(
+        "=== api.py
+def listJoin(): return 18
+def listUnlink(): return 24
+def listMoveOther(): return 50
+",
+    );
+    let out = run(
+        p.root(),
+        &["context", "listJoin", "listUnlink", "listMoveRange"],
+    );
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("return 18")
+            && s.contains("return 24")
+            && s.contains("unresolved")
+            && !s.contains("return 50"),
+        "{s}"
+    );
+}

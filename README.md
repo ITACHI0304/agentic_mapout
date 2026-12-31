@@ -6,7 +6,7 @@ Mapout builds a local code map for you and your coding agent. Find definitions, 
 
 ## One-time setup
 
-> This page describes the current `main` source. The installers download the latest release, 0.1.4, which does not yet include the newest `impact` answers and fixes described here. [Build from source](#offline-installation) to use them now.
+> This page describes the current `main` source. The installers download the latest release, 0.1.4, which does not yet include `context`, `find --hybrid`, shared report history or the newest `impact` answers. [Build from source](#offline-installation) to use them now.
 
 **Install once per user.** Run one command from any folder. Mapout 0.1.4 installs a shared executable and adds an MCP server to detected agents. Open another project and the same executable serves it. No per-project install, `init`, GitHub login, npm, `gh` or Rust toolchain is required.
 
@@ -191,6 +191,33 @@ Each project stores its own index and read history under `.mapout/`. Source retu
 
 Mapout does not switch between itself and grep, and it cannot see or limit what grep prints. It tells agents to try `find` and `impact` before grep, and the agent chooses each time. The [token brake](#token-brake) caps Mapout's own output only. Use text search for literal strings, documentation and unindexed files.
 
+### Start with a task on main
+
+When you know the behavior but still need to locate the code, describe it in one line. Then check uncertain links and read the missing ranges with the same task ID. Substitute the names and paths returned by your project.
+
+```sh
+mapout context "fix token expiry" --session auth-42 --brake 3000
+mapout find --hybrid refreshTokenExpiry --session auth-42
+mapout find src/auth.py:40-70 --session auth-42
+mapout impact refreshTokenExpiry --session auth-42
+```
+
+MCP keeps four tools. Send the first two requests to `find` with these arguments, one at a time.
+
+```json
+{"mode":"context","name":"fix token expiry","session":"auth-42","brake":3000}
+```
+```json
+{"mode":"hybrid","name":"refreshTokenExpiry","session":"auth-42"}
+```
+
+- **Context** splits identifiers into words, weights rare name matches and uses paths as supporting evidence. It favors whole names and new terms, discounting repeated files, repeated names and long definitions. It selects up to six candidates using the first 32 distinct useful terms. Packed source includes available caller and test hints. A task with no matching name falls back to a bounded literal search for the phrase.
+- **Known targets** can go straight into `mapout context Store.get Store.save`. For several plain lowercase names use commas or `find --pack` to avoid interpreting them as prose. Check paths and omission notes before editing.
+- **Hybrid** combines up to four symbol groups and their resolved uses with tentative links and case-sensitive literal matches. Group numbers associate each use with its definition. The extra scan considers up to 128 indexed source files and 2 MiB, prioritizing files with indexed identifiers, matching paths and known links. Graph results can fill the budget first. A `?` marks an unverified candidate. A missed match cannot rule out a caller. Keep using grep for exhaustive literal searches and docs.
+- **Shared history** skips delivered source lines across context, hybrid text excerpts, packed reads and ranges. `map`, `impact`, `surface` and hybrid also suppress identical reports for the same request and indexed snapshot. Short references remain visible when their meaning depends on a heading. Start a fresh ID for a new task or after losing context.
+
+Two ideas from Blood informed the Rust design. Incremental reuse keeps file-local term matches for the last ranked query in a live server, keyed by query, path and content. It caches at most 4,096 files with up to 16 hits each and reranks against the current graph. Explicit effect categories let some ranked answers flag possible environment, network and file operations. These hints use direct call names, so they can miss wrappers or match unrelated methods. They provide no runtime guarantees.
+
 ### Pick a starting point
 
 | Task | First request | Follow-up |
@@ -238,7 +265,7 @@ mapout find --pack --session fix-42 --brake 3000 Store.get Store.save
 mapout find --session fix-42 src/store.py:80-100
 ```
 
-MCP agents can call `find` with `{"name":"Store.get Store.save","pack":true,"session":"fix-42","brake":3000}`. The CLI and MCP share an estimated output allowance across serial reads. Repeating the cap keeps prior spend. The per-call `--limit` (MCP `budget`) still applies. Mapout skips identical blocks of supporting hints while keeping explicit source ranges available.
+MCP agents can call `find` with `{"name":"Store.get Store.save","pack":true,"session":"fix-42","brake":3000}`. The CLI and MCP share an estimated output allowance across serial reads. Set it in MCP through `find` or in the CLI through a session command. Pass the same `session` to `map`, `impact` and `surface` to spend from it. Repeating the cap keeps prior spend. The per-call `--limit` (MCP `budget`) still applies. Mapout skips identical blocks of supporting hints while keeping explicit source ranges available.
 
 When fewer than 50 estimated tokens remain, the next read returns a short stop message outside the allowance. Stop retrying. If evidence is missing, raise the total with the same ID, for example `--brake 4500`. This controls Mapout session output only. The agent controls its calls, shell commands and full model context. Cache deletion or eviction can reset the allowance.
 
@@ -248,6 +275,8 @@ When fewer than 50 estimated tokens remain, the next read returns a short stop m
 
 | Command | Answer |
 |---|---|
+| `mapout context "task"` | ranked source and supporting examples, or packed source for known names |
+| `mapout find --hybrid NAME` | resolved links and labeled candidate locations |
 | `mapout map [path]` | the files and symbols that matter most, or an outline of one file |
 | `mapout find <name>...` | where symbols are, their signatures, the code of each use, and what they call |
 | `mapout find --nav <name>...` | exact definition paths and line ranges without loading the reference graph |
@@ -359,6 +388,22 @@ Median warm reference lookups on Apple silicon, measured on an earlier build and
 Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code. [Native probes and 30-request memory samples](bench/RESULTS.md#native-process-measurements)
 
 ## Results
+
+### Task context on eight languages
+
+One fresh Astra 6.3 medium coding task per language and tool on pinned public repositories. All 24 edits passed the focused checks. The agents could also use shell commands. Times include model latency. Total tokens include cached input and output.
+
+| Workflow | Total tokens | Excluding cached input | Tool calls | Mean seconds per edit | Passed |
+|---|---:|---:|---:|---:|---:|
+| Native Mapout | 671,250 | 88,293 | 41 | 76.6 | 8/8 |
+| CodeGraph 1.6.7 | 688,815 | 102,939 | 38 | 75.2 | 8/8 |
+| Grep or rg | 671,715 | 92,186 | 39 | 72.0 | 8/8 |
+
+Mapout used 2.55% fewer total tokens than CodeGraph. Its 465-token lead over grep (0.07%) is effectively a tie. It returned fewer shell output bytes but took more calls and longer on average. The results vary by language and do not establish a consistent speed or token advantage. A separate three-session Redis follow-up after a mixed-batch fix passed all checks, with Mapout using more tokens and time than both controls.
+
+The agents used symbol batches. A separate final-build replay located all eight target definitions from split-word queries and all eight by hybrid search. These were development examples used to improve ranking. Sharing history between a context query and an overlapping range reduced output from 40,997 to 38,523 bytes (6.0%). Bytes measure CLI output, not model tokens.
+
+[Per-language results and limitations](bench/RESULTS.md#task-context) · [Agent measurements](bench/agent/context-agents.csv) · [Local replay](bench/agent/context-replay.csv)
 
 ### Unreleased source (commit 905ce15), one run
 

@@ -2,6 +2,35 @@
 
 Measured on 27–30 December 2026 with Mapout 0.1.0 and 0.1.1 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Task context
+
+One fresh round on 31 December 2026 with native Mapout, CodeGraph 1.6.7 and grep or rg. Each cell gives **total model tokens / elapsed seconds**. The 24 Astra 6.3 medium sessions all invoked their assigned tool and passed the independent checks. These checks cover the requested changes, not the complete upstream suites.
+
+| Language · project | Mapout | CodeGraph | Grep or rg |
+|---|---:|---:|---:|
+| Rust · ripgrep | 64,353 / 70.6 | 100,735 / 109.5 | 79,938 / 71.5 |
+| C++ · rocksdb | 71,224 / 74.2 | 81,138 / 72.9 | 77,290 / 74.5 |
+| Python · cpython | 105,541 / 76.8 | 112,801 / 76.2 | 91,089 / 73.9 |
+| TypeScript · vscode | 112,098 / 141.3 | 108,501 / 101.0 | 86,704 / 86.3 |
+| JavaScript · react | 93,289 / 58.7 | 87,668 / 63.0 | 100,973 / 65.3 |
+| C · redis | 80,644 / 69.1 | 58,169 / 58.0 | 106,860 / 76.2 |
+| Go · go | 79,949 / 62.4 | 74,498 / 62.8 | 70,449 / 66.2 |
+| Java · lucene | 64,152 / 59.6 | 65,305 / 58.2 | 58,412 / 62.2 |
+
+[Session measurements](agent/context-agents.csv) include cached input. Mapout used 671,250 tokens, CodeGraph 688,815 and grep 671,715. Across the same sessions, shell commands returned 69,270, 149,642 and 103,610 bytes respectively. Exact nonblank lines repeated from earlier commands accounted for 1,934, 4,402 and 5,020 bytes. These counts include shell checks and other tools. The model also sees conversation history and generates edits. In particular, the VS Code Mapout session had a rejected patch attempt and the CPython session requested unindexed documentation. Both are included.
+
+Use the [native setup](#native-cli-across-eight-languages) with `coding.py --project P --context`, a fresh checkout for each arm, and `grade_multilang.py` with the eight projects above. Both graph tools started indexed. Codex CLI 0.180.0 ran ephemeral sessions with up to six at a time. Each Mapout prompt requested one `context --session edit --brake 3000` for existing symbols, then missing ranges. Session time includes inference and local checks. The workflow allowed shell commands. No agent used hybrid mode in this round.
+
+The agent build stayed fixed while we refined phrase ranking, hybrid definition ordering and mixed batches. On clean pinned sources, 17 of the 18 recorded Mapout commands produced identical stdout, stderr and exit status on the final build. Redis included a proposed API alongside existing symbols. Preserving the existing batch and flagging the unresolved name reduced the first answer from 3,528 to 2,757 bytes.
+
+**Redis follow-up on the final build.** We ran three more fresh sessions after the mixed-batch fix. All passed. Mapout used 75,787 tokens in 65.18 s, CodeGraph 58,220 in 56.45 s and grep 57,536 in 56.44 s. Mapout returned 3,929 shell output bytes but took five calls against three for each control. The agent chose a different batch. This check cannot isolate the effect of the fix. The CSV labels it round 2 and the eight-project totals above use only round 1.
+
+The [local replay](agent/context-replay.csv) checks a known large-file definition per language. We used these examples while developing the ranker. All eight exact context answers matched the pre-change packed output byte for byte. All eight split-word queries included the target definition range and all eight hybrid answers included its definition line. This measures location retrieval, not precision or recall for all callers. The replay also checks that an overlapping 11-line read omits only source already delivered. Reproduce with clean checkouts named by project and release binaries from 3d701f3 and the current source.
+
+```sh
+python3.13 bench/agent/context_replay.py "$REPOS" "$BEFORE" target/release/mapout
+```
+
 ## Native token brake
 
 On 30–31 December 2026 we ran two fresh Astra 6.3 medium rounds on Apple silicon. Each cell sums input and output tokens for two independent edits, including cached input. Each tool passed all 16 focused checks. One task per language and two rounds give limited evidence about other codebases. We did not run the full upstream test suites.

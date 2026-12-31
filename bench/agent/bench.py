@@ -58,7 +58,7 @@ def parse(data):
         if kind not in ("agent_message", "reasoning", "todo_list", "plan"):
             counts[kind] += 1
         if kind == "command_execution" and re.search(
-            r"\bmapout\s+(find|map|surface|impact)\b", item.get("command", "")
+            r"\bmapout\s+(find|map|surface|impact|context)\b", item.get("command", "")
         ):
             commands += 1
         tool = item.get("tool", "")

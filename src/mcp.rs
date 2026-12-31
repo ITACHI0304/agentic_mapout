@@ -21,14 +21,15 @@ pub(crate) const EAGER: [&str; 2] = ["find", "impact"];
 const SPECS: [Spec; 4] = [
     Spec {
         name: "map",
-        description: "Key files and signatures.",
-        fields: &[("path", "string")],
+        description: "Key files.",
+        fields: &[("path", "string"), ("session", "string")],
     },
     Spec {
         name: "find",
-        description: "NAME Class.method path:line (spaces): definition, callers. nav, lines regex, body, guesses. pack + session + brake 3000.",
+        description: "Class.method path:line (spaces) body guesses. mode context for tasks, hybrid for uncertain links. pack + session + brake 3000. Grep docs.",
         fields: &[
             ("name", "string"),
+            ("mode", "string"),
             ("body", "boolean"),
             ("pack", "boolean"),
             ("nav", "boolean"),
@@ -40,13 +41,17 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "impact",
-        description: "What a symbol or diff change breaks (base optional).",
-        fields: &[("name", "string"), ("base", "string")],
+        description: "Callers and tests.",
+        fields: &[
+            ("name", "string"),
+            ("base", "string"),
+            ("session", "string"),
+        ],
     },
     Spec {
         name: "surface",
-        description: "Ports, HTTP routes and environment variable names.",
-        fields: &[],
+        description: "Ports, routes, env.",
+        fields: &[("session", "string")],
     },
 ];
 impl Spec {
@@ -218,7 +223,7 @@ fn dispatch(req: &Value, tools: &mut impl Tools) -> Option<Value> {
                 "protocolVersion": version,
                 "serverInfo": {"name":"mapout","version":env!("CARGO_PKG_VERSION")},
                 "capabilities": {"tools":{}},
-                "instructions": "Use find/impact before grep. Checks current files. Uses without ? are proven. Stop at `complete list`."
+                "instructions": "Try find/impact before grep. Checks current files. Uses without ? proven. Stop at complete list."
             })
         }
         "ping" => json!({}),

@@ -23,7 +23,7 @@ TASKS = {**coding.TASKS, **coding.EXTRA, **multilang.TASKS}
 
 CHECKS = Path(__file__).resolve().parent / "checks"
 TOOLS = {
-    "mapout": r"\bmapout\s+find\b.*--pack\b",
+    "mapout": r"\bmapout\s+(?:context\b|find\b.*--pack\b)",
     "grep": r"\b(?:grep|rg)\s",
     "codegraph": r"\bcodegraph\s+\w",
 }

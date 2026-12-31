@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use mapout::render::emit;
-use mapout::{Engine, FindOptions, init};
+use mapout::{Engine, FindOptions, Request, init};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -24,11 +24,32 @@ struct Limit {
     limit: Option<usize>,
 }
 
+#[derive(Args)]
+struct Session {
+    /// Share a task budget and skip previously delivered evidence.
+    #[arg(long)]
+    session: Option<String>,
+    /// Estimated cumulative output tokens for this session.
+    #[arg(long,requires="session",value_parser=clap::value_parser!(u32).range(50..))]
+    brake: Option<u32>,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Most important files and symbols, or an outline of one file
     Map {
+        #[command(flatten)]
+        task: Session,
         path: Option<String>,
+        #[command(flatten)]
+        limit: Limit,
+    },
+    /// Rank source and supporting examples for a task or list of symbols
+    Context {
+        #[arg(required = true)]
+        query: Vec<String>,
+        #[command(flatten)]
+        task: Session,
         #[command(flatten)]
         limit: Limit,
     },
@@ -38,6 +59,9 @@ enum Command {
         /// Name, Class.method or path:line; several share the limit
         #[arg(required = true, value_name = "NAME")]
         names: Vec<String>,
+        /// Combine symbol links and bounded literal candidates for one query
+        #[arg(long,conflicts_with_all=["pack","nav","edit","body","guesses","json"])]
+        hybrid: bool,
         /// Show source blocks for editing, with a few call and test locations
         #[arg(long, conflicts_with_all = ["body", "guesses", "json"])]
         edit: bool,
@@ -74,6 +98,8 @@ enum Command {
     },
     /// What a change reaches: callers and tests
     Impact {
+        #[command(flatten)]
+        task: Session,
         /// Symbols, sharing the limit; without any, whatever git says has changed
         #[arg(value_name = "NAME")]
         names: Vec<String>,
@@ -85,6 +111,8 @@ enum Command {
     },
     /// Ports, routes and environment variable names
     Surface {
+        #[command(flatten)]
+        task: Session,
         #[command(flatten)]
         limit: Limit,
     },
@@ -179,9 +207,31 @@ fn run(cli: Cli) -> Result<String> {
         engine.set_folder(&dir);
     }
     match cli.command {
-        Command::Map { path, limit } => {
-            engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))
-        }
+        Command::Map { path, limit, task } => engine.query(
+            Request::Map(path.as_deref()),
+            task.session.as_deref(),
+            limit.limit.unwrap_or(mapout::MAP_LIMIT),
+            task.brake,
+        ),
+        Command::Context { query, limit, task } => engine.query(
+            Request::Context(&query.join(" ")),
+            task.session.as_deref(),
+            limit.limit.unwrap_or(mapout::PACK_LIMIT),
+            task.brake,
+        ),
+        Command::Find {
+            names,
+            hybrid: true,
+            session,
+            brake,
+            limit,
+            ..
+        } => engine.query(
+            Request::Hybrid(&names.join(" ")),
+            session.as_deref(),
+            limit.limit.unwrap_or(1000),
+            brake,
+        ),
         Command::Find {
             names,
             nav: true,
@@ -245,14 +295,23 @@ fn run(cli: Cli) -> Result<String> {
             };
             engine.find_all(&names, options)
         }
-        Command::Impact { names, base, limit } => {
-            let limit = limit.limit.unwrap_or(mapout::IMPACT_LIMIT);
-            match names.is_empty() {
-                true => engine.impact(None, base.as_deref(), limit),
-                false => engine.impact_all(&names, limit),
-            }
-        }
-        Command::Surface { limit } => engine.surface(limit.limit.unwrap_or(mapout::SURFACE_LIMIT)),
+        Command::Impact {
+            names,
+            base,
+            limit,
+            task,
+        } => engine.query(
+            Request::Impact(&names, base.as_deref()),
+            task.session.as_deref(),
+            limit.limit.unwrap_or(mapout::IMPACT_LIMIT),
+            task.brake,
+        ),
+        Command::Surface { limit, task } => engine.query(
+            Request::Surface,
+            task.session.as_deref(),
+            limit.limit.unwrap_or(mapout::SURFACE_LIMIT),
+            task.brake,
+        ),
         Command::Doctor | Command::Mcp { .. } | Command::Init { .. } | Command::Remove { .. } => {
             engine.serve()?;
             Ok(String::new())

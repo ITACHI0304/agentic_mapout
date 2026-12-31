@@ -40,6 +40,35 @@ fn key(engine: &Engine, session: &str, file: u32) -> Key {
 }
 
 impl Seen {
+    // Keep structured reports intact. An isolated line could mean something
+    // different under another heading or a different graph revision.
+    pub(crate) fn report(
+        &mut self,
+        engine: &Engine,
+        session: &str,
+        request: &crate::Request<'_>,
+        text: String,
+    ) -> String {
+        let mut hash = blake3::Hasher::new_derive_key("mapout report v1");
+        for part in [
+            engine.root().as_os_str().as_encoded_bytes(),
+            session.as_bytes(),
+            format!("{request:?}").as_bytes(),
+            text.as_bytes(),
+        ] {
+            hash.update(&(part.len() as u64).to_le_bytes()).update(part);
+        }
+        for f in &engine.graph().files {
+            hash.update(f.path.as_bytes()).update(&[0]).update(&f.hash);
+        }
+        let record = (*hash.finalize().as_bytes(), (0, 0));
+        if self.records.contains(&record) {
+            return "Unchanged report already shown.\n".into();
+        }
+        self.records.push(record);
+        text
+    }
+
     pub(crate) fn missing(
         &self,
         engine: &Engine,
@@ -141,6 +170,41 @@ pub(super) fn find(
     pack: bool,
     brake: Option<u32>,
 ) -> Result<String> {
+    scoped(engine, session, limit, brake, |engine, limit, prior| {
+        // Refresh retries must not count the discarded attempt as delivered.
+        let render_full = |e: &Engine| {
+            if pack {
+                let mut next = prior.clone();
+                let page = crate::edit::find_edit(
+                    e,
+                    names,
+                    None,
+                    limit,
+                    true,
+                    Some((session, &mut next)),
+                )?;
+                Ok((page, next))
+            } else {
+                render(e, names, session, limit, prior.clone())
+            }
+        };
+        let (page, next) =
+            if !pack && let Some(result) = ranges_only(engine, names, session, limit, prior)? {
+                result
+            } else {
+                engine.settled(render_full)?
+            };
+        Ok((page.finish(), next))
+    })
+}
+
+pub(super) fn scoped(
+    engine: &mut Engine,
+    session: &str,
+    limit: usize,
+    brake: Option<u32>,
+    answer: impl FnOnce(&mut Engine, usize, &Seen) -> Result<(String, Seen)>,
+) -> Result<String> {
     if session.trim().is_empty() || session.len() > 128 {
         bail!("use a unique session ID of 1 to 128 bytes")
     }
@@ -173,25 +237,8 @@ pub(super) fn find(
         prior.records.retain(|(k, _)| *k != task);
         limit = limit.min(remaining);
     }
-    // Refresh retries must not count the discarded attempt as delivered.
-    let render_full = |e: &Engine| {
-        if pack {
-            let mut next = prior.clone();
-            let page =
-                crate::edit::find_edit(e, names, None, limit, true, Some((session, &mut next)))?;
-            Ok((page, next))
-        } else {
-            render(e, names, session, limit, prior.clone())
-        }
-    };
-    let (mut page, mut next) =
-        if !pack && let Some(result) = ranges_only(engine, names, session, limit, &prior)? {
-            result
-        } else {
-            engine.settled(render_full)?
-        };
+    let (mut output, mut next) = answer(engine, limit, &prior)?;
     if let Some(cap) = cap {
-        let output = page.finish();
         let cost = u32::try_from(crate::render::tokens(&output)).unwrap_or(u32::MAX);
         next.records.push((task, (cap, spent.saturating_add(cost))));
         store::save_cache(engine.root(), &path, &next.encode())?;
@@ -200,9 +247,12 @@ pub(super) fn find(
     if next.records.len() > prior.records.len()
         && store::save_cache(engine.root(), &path, &next.encode()).is_err()
     {
-        page.note("history unavailable, lines may repeat".into());
+        let note = "history unavailable, lines may repeat\n";
+        output = crate::render::cut_cost(&output, limit.max(50).saturating_mul(7) / 2 - note.len())
+            .into_owned()
+            + note;
     }
-    Ok(page.finish())
+    Ok(output)
 }
 
 /// A location needs file eligibility and a content hash, not project-wide
