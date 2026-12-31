@@ -2,6 +2,35 @@
 
 Measured on 27–30 December 2026 with Mapout 0.1.0 and 0.1.1 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Native token brake
+
+On 30–31 December 2026 we ran two fresh Astra 6.3 medium rounds on Apple silicon. Each cell sums input and output tokens for two independent edits, including cached input. Each tool passed all 16 focused checks. One task per language and two rounds give limited evidence about other codebases. We did not run the full upstream test suites.
+
+| Language and project | Mapout | CodeGraph 1.6.7 | Grep or rg |
+|---|---:|---:|---:|
+| Rust · ripgrep | 139,436 | 179,386 | 130,183 |
+| C++ · RocksDB | 123,710 | 233,958 | 187,429 |
+| Python · CPython | 211,141 | 235,620 | 218,658 |
+| TypeScript · VS Code | 167,327 | 220,313 | 200,807 |
+| JavaScript · React | 167,805 | 174,655 | 178,426 |
+| C · Redis | 125,665 | 156,832 | 115,038 |
+| Go · Go | 121,989 | 151,384 | 154,210 |
+| Java · Lucene | 101,717 | 130,164 | 133,595 |
+
+| Metric | Mapout | CodeGraph | Grep or rg |
+|---|---:|---:|---:|
+| Round 1 tokens | 576,261 | 751,766 | 685,965 |
+| Round 2 tokens | 582,529 | 730,546 | 632,381 |
+| Tool calls | 72 | 84 | 73 |
+| Command output bytes | 100,586 | 214,292 | 288,765 |
+| Repeated nonblank line bytes | 4,076 | 10,818 | 6,968 |
+
+[Session data](agent/brake-agents.csv) includes elapsed time, cached input and tool detection. Timing includes model latency with up to six concurrent sessions. Both graph tools started indexed. All agents could use shell commands. The allowance interrupted the second Go and Lucene comparisons. We excluded those six attempts and reran all three tools on fresh checkouts for both projects.
+
+Use the [native comparison setup](#native-cli-across-eight-languages) below with `coding.py --project P --brake` for each project and round. The Mapout prompt requested one batched `find --pack --session edit --brake 3000` and follow-up ranges using the same ID. All 16 Mapout sessions used that option. None returned the stop message. The benchmark compares workflows and cannot attribute the token difference to the cap alone.
+
+The native build was frozen before refining hint suppression to compare individual blocks. We replayed all 25 recorded Mapout queries against the frozen build and 1e8680f on clean pinned sources. Standard output, errors and exit codes matched, including a request for unindexed Python documentation. The [separate serial replay](agent/brake-replay.csv) measures the additional hint filtering on 1e8680f.
+
 ## Native 0.1.2 file lookups
 
 [Raw command measurements](agent/native-012-files.csv) cover five warm runs per tool on each of eight files. The [probe](agent/large_files.py) checks for the expected source location. Mapout received the symbol name, while CodeGraph and git grep received the file path too. The measured memory is peak RSS for each command. These figures exclude model context and index construction. The separate coding comparison was discontinued before two complete rounds, so no agent totals are reported here.

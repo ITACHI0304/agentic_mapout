@@ -259,6 +259,20 @@ Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find 
 
 ## Results
 
+### Native Mapout with the token brake
+
+Across two fresh Astra 6.3 medium rounds on eight coding tasks, Mapout used **21.8% fewer total tokens than CodeGraph and 12.1% fewer than grep**. It used fewer tokens overall in both rounds. Grep used the fewest tokens on Rust and C when combining rounds.
+
+| Tool | Total tokens | Excluding cached input | Tool calls | Mean time per edit | Focused checks |
+|---|---:|---:|---:|---:|---:|
+| Mapout | 1,158,790 | 157,278 | 72 | 68.56 s | 16/16 |
+| CodeGraph 1.6.7 | 1,482,312 | 194,928 | 84 | 77.15 s | 16/16 |
+| Grep or rg | 1,318,346 | 195,377 | 73 | 70.44 s | 16/16 |
+
+Each Mapout agent batched its targets in one packed query with a 3,000-token session allowance. No agent reached the hard stop. These results measure the entire workflow, including shell tools. The effect of the cap alone remains unmeasured. The separate replay below isolates repeated hints.
+
+[Results by language and method](bench/RESULTS.md#native-token-brake) · [48 session results](bench/agent/brake-agents.csv)
+
 ### How much context does a shared session save?
 
 On main, a [replay of 32 serial packed reads](bench/agent/brake-replay.csv) compared session history alone against the same reads with the brake enabled. Output fell from **54,591 to 51,224 bytes** (6.2%). Six repositories had repeated hints. The other two had one read each. The cap was set high enough to avoid truncation. Every nonblank line from the control appeared in the current or an earlier response.
