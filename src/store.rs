@@ -119,6 +119,20 @@ fn identity(file: &std::fs::File) -> Option<[u8; 32]> {
 #[cfg(not(windows))]
 fn identity(file: &std::fs::File) -> Option<[u8; 32]> {
     let meta = file.metadata().ok()?;
+    // Rust's static musl builds can report Unsupported for created() even
+    // on filesystems with birth times. Query the open descriptor directly,
+    // retaining the same device, inode and birth-time checks on Linux.
+    #[cfg(target_os = "linux")]
+    let created = {
+        use rustix::fs::{AtFlags, StatxFlags, statx};
+        let stat = statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::BTIME).ok()?;
+        let birth = stat.stx_btime;
+        if stat.stx_mask & StatxFlags::BTIME.bits() == 0 || birth.tv_nsec >= 1_000_000_000 {
+            return None;
+        }
+        Duration::new(birth.tv_sec.try_into().ok()?, birth.tv_nsec)
+    };
+    #[cfg(not(target_os = "linux"))]
     let created = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
     if created.is_zero() {
         return None;
