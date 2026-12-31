@@ -199,6 +199,23 @@ fn fragmented_lines_and_silent_batches() {
 }
 
 #[test]
+fn common_argument_shapes_are_read() {
+    let mut mock = Mock::default();
+    for args in [
+        json!({"name":["a","b"],"budget":"800","body":"true","lines":null}),
+        json!({"name":"a","budget":800}),
+    ] {
+        let answer = run(call("find", args).to_string().as_bytes(), &mut mock);
+        assert_eq!(answer[0]["result"]["isError"], false, "{answer:?}");
+    }
+    let answer = run(
+        call("surface", Value::Null).to_string().as_bytes(),
+        &mut mock,
+    );
+    assert_eq!(answer[0]["result"]["isError"], false, "{answer:?}");
+}
+
+#[test]
 fn forwarding_and_envelopes() {
     let mut mock = Mock::default();
     let mut silent = call("surface", json!({}));

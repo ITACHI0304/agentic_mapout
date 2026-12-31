@@ -48,6 +48,8 @@ pub struct Engine {
     ranks: OnceLock<map::Ranks>,
     /// A file no longer had its indexed content while an answer was made.
     changed: AtomicBool,
+    /// Folder that paths may also be relative to, itself relative to the root.
+    folder: String,
 }
 
 /// Most tokens in an answer unless the caller asks for another limit.
@@ -86,7 +88,21 @@ impl Engine {
             listing: walk::Listing::default(),
             ranks: OnceLock::new(),
             changed: AtomicBool::new(false),
+            folder: String::new(),
         })
+    }
+
+    /// Lets paths be relative to a folder of the project as well. One that
+    /// also exists from the root means that.
+    pub fn set_folder(&mut self, folder: &Path) {
+        let folder = folder.canonicalize().ok();
+        let inside = folder.and_then(|f| {
+            f.strip_prefix(&self.root)
+                .ok()?
+                .to_str()
+                .map(normalize_path)
+        });
+        self.folder = inside.unwrap_or_default();
     }
 
     pub fn root(&self) -> &Path {
@@ -254,17 +270,22 @@ impl Engine {
         result
     }
 
-    /// What a symbol reaches, or without a name, what git says has changed.
+    /// What symbols reach, or without a name, what git says has changed. Names
+    /// may be separated by spaces or commas.
     pub fn impact(
         &mut self,
         name: Option<&str>,
         base: Option<&str>,
         limit: usize,
     ) -> Result<String> {
-        self.settled(|engine| match name {
-            Some(name) => impact::of_symbol(engine, name, limit),
-            None => impact::of_changes(engine, base, limit),
-        })
+        match name {
+            Some(name) => self.impact_all(&[name.to_string()], limit),
+            None => self.settled(|engine| impact::of_changes(engine, base, limit)),
+        }
+    }
+
+    pub fn impact_all(&mut self, names: &[String], limit: usize) -> Result<String> {
+        self.settled(|engine| impact::of_symbols(engine, names, limit))
     }
 
     /// Ports, routes and names of environment variables.
@@ -355,7 +376,18 @@ impl Engine {
                 return literal.to_string();
             }
         }
-        relative_to(&root, path)
+        let relative = relative_to(&root, path);
+        if self.folder.is_empty() || self.is_known(&relative) {
+            return relative;
+        }
+        let inner = modules::join(&self.folder, &relative);
+        inner.filter(|p| self.is_known(p)).unwrap_or(relative)
+    }
+
+    /// Whether a path is an indexed file or a folder of some.
+    fn is_known(&self, path: &str) -> bool {
+        let is_in = |file: &str| file.strip_prefix(path).is_some_and(|r| r.starts_with('/'));
+        self.graph.file_at(path).is_some() || self.graph.files.iter().any(|f| is_in(&f.path))
     }
 
     /// Current text of a file in the project.
@@ -380,6 +412,9 @@ impl Engine {
             .take(SEARCHED)
             .filter(|f| match self.source(&f.path) {
                 Ok(text) => text.contains(name),
+                Err(_) if f.skipped == Some(facts::Skip::TooLarge) => {
+                    store::large_file_contains(&self.root, &f.path, name)
+                }
                 Err(_) => true,
             })
             .map(|f| {

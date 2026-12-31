@@ -198,6 +198,57 @@ fn switch_workspace_and_fail_closed_on_ambiguous_roots() {
 }
 
 #[test]
+fn settings_added_by_a_client_do_not_orphan_the_entry() {
+    let home = tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir(h.join(".codex")).unwrap();
+    let run = |args: &[&str]| {
+        let mut c = command(h, h);
+        c.args(args).output().unwrap()
+    };
+    assert!(run(&["init", "--global"]).status.success());
+    let path = h.join(".codex/config.toml");
+    let added = "startup_timeout_sec = 30\n\n[mcp_servers.mapout.tools.find]\napproval_mode = \"approve\"\n";
+    fs::write(&path, fs::read_to_string(&path).unwrap() + added).unwrap();
+    for args in [
+        &["doctor"][..],
+        &["init", "--global"],
+        &["remove", "--global"],
+    ] {
+        let out = run(args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+    let left = fs::read_to_string(&path).unwrap();
+    assert!(!left.contains("mapout"), "{left}");
+}
+
+#[test]
+fn calls_wait_together_for_roots() {
+    let home = tempdir().unwrap();
+    let h = home.path();
+    let a = project(h, "alpha tree");
+    let start = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{"roots":{}}}});
+    let reply = |body: (&str, Value)| {
+        let mut reply = json!({"jsonrpc":"2.0","id":"mapout-roots-1"});
+        reply[body.0] = body.1;
+        reply
+    };
+    // Several parallel calls, and a root listed twice.
+    let same = json!({"roots":[{"uri":uri(&a)},{"uri":format!("{}/", uri(&a))}]});
+    // A client that cannot list its roots leaves the launch folder.
+    let refused = json!({"code":-32601,"message":"no"});
+    for answer in [("result", same), ("error", refused)] {
+        let mut c = command(h, &a);
+        c.args(["mcp", "--auto"]);
+        let out = mcp(c, &[start.clone(), call(1), call(2), reply(answer)]);
+        assert_eq!(out.len(), 4, "{out:?}");
+        for response in &out[2..] {
+            assert_eq!(response["result"]["isError"], false, "{response}");
+        }
+    }
+}
+
+#[test]
 fn agent_specific_roots_override_launch_directory() {
     let home = tempdir().unwrap();
     let h = home.path();
@@ -234,4 +285,29 @@ fn linked_user_configs_are_never_followed() {
     let out = command(h, h).args(["init", "--global"]).output().unwrap();
     assert!(!out.status.success());
     assert_eq!(fs::read_to_string(other).unwrap(), "{}");
+}
+
+#[test]
+fn an_entry_that_is_turned_off_is_not_called_registered() {
+    let home = tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir(h.join(".codex")).unwrap();
+    fs::write(h.join(".claude.json"), "{}").unwrap();
+    run(h, &["init", "--global"]);
+    let toml = h.join(".codex/config.toml");
+    let text = fs::read_to_string(&toml).unwrap();
+    fs::write(&toml, text + "enabled = false\n").unwrap();
+    let json = h.join(".claude.json");
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    config["mcpServers"]["mapout"]["disabled"] = true.into();
+    fs::write(&json, config.to_string()).unwrap();
+    for args in [&["doctor"][..], &["init", "--global"]] {
+        let report = run(h, args);
+        assert_eq!(report.matches("  turned off ").count(), 2, "{report}");
+        assert!(!report.contains("  registered "), "{report}");
+        assert!(!report.contains("No registered agents"), "{report}");
+    }
+    let report = run(h, &["remove", "--global"]);
+    assert_eq!(report.matches("  removed ").count(), 2, "{report}");
+    assert!(!fs::read_to_string(&toml).unwrap().contains("mapout"));
 }

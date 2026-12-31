@@ -44,7 +44,7 @@ pub fn uses(g: &Graph, symbols: &[Vec<DefId>]) -> Vec<Vec<Edge>> {
         .collect();
     if searches
         .iter()
-        .any(|s| s.family == Lang::Python && calls_super(g, &s.names))
+        .any(|s| s.family == Lang::Python && (calls_super(g, &s.names) || looks_below(g, s)))
     {
         g.prepare_heirs();
     }
@@ -76,6 +76,40 @@ fn calls_super(g: &Graph, names: &FxHashSet<String>) -> bool {
                 .refs
                 .iter()
                 .any(|r| syms.contains(&r.name) && on_super(file.ty(file.ref_target(r))))
+    })
+}
+
+/// Whether some class takes one of `names` from itself without having it, as a
+/// mixin does.
+fn looks_below(g: &Graph, search: &Search) -> bool {
+    (0..g.files.len() as u32).into_par_iter().any(|index| {
+        let file = g.file(index);
+        if file.lang.family() != search.family {
+            return false;
+        }
+        let names = search.names.iter().filter_map(|n| file.strings.find(n));
+        let syms: Vec<Sym> = names.collect();
+        if syms.is_empty() {
+            return false;
+        }
+        let mut eval = Eval::new(g);
+        let mut seen = FxHashSet::default();
+        file.refs
+            .iter()
+            .filter(|r| syms.contains(&r.name))
+            .any(|r| {
+                let Ty::Attr(object, _) = file.ty(file.ref_target(r)) else {
+                    return false;
+                };
+                let (Ty::SelfInst(class) | Ty::SelfClass(class)) = file.ty(*object) else {
+                    return false;
+                };
+                let class = DefId {
+                    file: index,
+                    def: *class,
+                };
+                seen.insert((class, r.name)) && eval.looks_below(class, file.str(r.name))
+            })
     })
 }
 

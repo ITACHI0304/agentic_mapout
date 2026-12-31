@@ -60,7 +60,29 @@ pub struct Listing {
     pub dirs: Vec<PathBuf>,
 }
 
-fn is_foreign(entry: &DirEntry) -> bool {
+/// Whether a folder is another checkout of code that the project already has,
+/// as `git worktree add` makes them. Submodules look alike but are not.
+fn is_second_checkout(root: &Path, dir: &Path) -> bool {
+    let Some(common) = worktree_of(root, dir) else {
+        return false;
+    };
+    // A bare repository has no index, and then its worktrees are the code.
+    (common.starts_with(root) && common.join("index").is_file())
+        || worktree_of(root, root).is_some_and(|own| own == common)
+}
+
+/// Repository whose linked worktree a folder is.
+fn worktree_of(root: &Path, dir: &Path) -> Option<PathBuf> {
+    if !dir.join(".git").symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let gitdir = linked_gitdir(root, dir)?.canonicalize().ok()?;
+    let worktrees = gitdir.parent()?;
+    let is_worktree = worktrees.ends_with("worktrees") && gitdir.join("commondir").is_file();
+    is_worktree.then(|| worktrees.parent().map(Path::to_path_buf))?
+}
+
+fn is_foreign(root: &Path, entry: &DirEntry) -> bool {
     if !entry.file_type().is_some_and(|t| t.is_dir()) || entry.depth() == 0 {
         return false;
     }
@@ -72,6 +94,7 @@ fn is_foreign(entry: &DirEntry) -> bool {
         || path.join("pyvenv.cfg").exists()
         || path.join("CACHEDIR.TAG").exists()
         || (entry.file_name() == "vendor" && path.join("modules.txt").exists())
+        || is_second_checkout(root, path)
 }
 
 pub fn is_container_file(name: &str) -> bool {
@@ -122,6 +145,15 @@ fn read_exclude(gitdir: &Path) -> Option<String> {
     crate::store::read_regular_text(&gitdir.join("info/exclude")).ok()
 }
 
+/// Where the `.git` file of a submodule or linked worktree points to.
+fn linked_gitdir(root: &Path, dir: &Path) -> Option<PathBuf> {
+    let dot_git = dir.join(".git");
+    let relative = dot_git.strip_prefix(root).ok()?.to_str()?;
+    let text = crate::store::read_text(root, relative).ok()?;
+    let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    (!target.is_empty() && !target.contains('\0')).then(|| dir.join(target))
+}
+
 fn exclude_text(root: &Path, dir: &Path) -> Option<String> {
     let dot_git = dir.join(".git");
     let meta = dot_git.symlink_metadata().ok()?;
@@ -140,13 +172,7 @@ fn exclude_text(root: &Path, dir: &Path) -> Option<String> {
     if !meta.is_file() {
         return None;
     }
-    let relative = dot_git.strip_prefix(root).ok()?.to_str()?;
-    let text = crate::store::read_text(root, relative).ok()?;
-    let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-    if target.is_empty() || target.contains('\0') {
-        return None;
-    }
-    let gitdir = dir.join(target);
+    let gitdir = linked_gitdir(root, dir)?;
     read_exclude(&gitdir).or_else(|| {
         let common = crate::store::read_regular_text(&gitdir.join("commondir")).ok()?;
         let common = common.lines().next()?.trim();
@@ -247,7 +273,7 @@ pub(crate) fn list_selected(root: &Path, paths: Vec<PathBuf>) -> Result<Listing>
             if !paths.is_empty() && !paths.iter().any(|path| path.starts_with(e.path())) {
                 return false;
             }
-            if is_foreign(e) {
+            if is_foreign(&base, e) {
                 return false;
             }
             let is_dir = e.file_type().is_some_and(|t| t.is_dir());

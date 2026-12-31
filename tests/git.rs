@@ -435,3 +435,111 @@ fn git_settings_query_ignores_trace_environment() -> anyhow::Result<()> {
     assert!(!trace.exists());
     Ok(())
 }
+
+#[test]
+fn a_new_timestamp_is_no_change_and_the_index_stays() {
+    let r = Repo::new();
+    let odd = if cfg!(unix) {
+        "c \"q\"\t\u{7}雪"
+    } else {
+        "c 雪"
+    };
+    for name in ["a", "b b", odd, "z"] {
+        r.put(name, "one\n");
+    }
+    r.commit();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(9);
+    for name in ["a", "b b", odd, "z"] {
+        let file = fs::File::options()
+            .append(true)
+            .open(r.0.join(name))
+            .unwrap();
+        file.set_modified(later).unwrap();
+    }
+    let index = || fs::read(r.0.join(".git/index")).unwrap();
+    let before = index();
+    assert!(r.changes().changes.is_empty());
+    // Changes are told from those however their names have to be quoted.
+    r.put(odd, "two\n");
+    r.put("z", "one\ntwo\n");
+    let d = r.changes();
+    assert_eq!(d.changes.len(), 2, "{d:?}");
+    assert_eq!(get(&d, odd).hunks, [h(1, 1, 1, 1)]);
+    assert_eq!(get(&d, "z").hunks, [h(1, 0, 2, 1)]);
+    assert_eq!(index(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_files_do_not_hide_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    for name in ["closed", "dir/inner", "open"] {
+        r.put(name, "one\n");
+    }
+    r.commit();
+    r.put("open", "two\n");
+    r.put("new", "x\n");
+    let mode = |name: &str, mode| {
+        fs::set_permissions(r.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for name in ["closed", "new", "dir"] {
+        mode(name, 0);
+    }
+    // Permissions do not stop root.
+    let is_root = fs::File::open(r.0.join("closed")).is_ok();
+    let d = diff(&r.0, None);
+    mode("dir", 0o755);
+    if is_root {
+        return;
+    }
+    let d = d.unwrap();
+    assert_eq!(d.changes.len(), 1, "{d:?}");
+    assert_eq!(get(&d, "open").hunks, [h(1, 1, 1, 1)]);
+    let mut names: Vec<&str> = d.uncompared.iter().map(|u| &*u.0).collect();
+    names.sort();
+    assert_eq!(names, ["closed", "dir/inner", "new"]);
+}
+
+#[test]
+fn submodules_are_compared_without_running_what_they_configure() {
+    let inner = Repo::new();
+    inner.put("a", "one\n");
+    inner.commit();
+    let r = Repo::new();
+    let add = |name: &str| {
+        r.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            inner.0.to_str().unwrap(),
+            name,
+        ]);
+    };
+    add("libs/sub");
+    add("broken");
+    r.commit();
+    let d = r.changes();
+    assert!(d.modules.iter().all(|m| m.1.changes.is_empty()), "{d:?}");
+    assert!(d.changes.is_empty() && d.uncompared.is_empty(), "{d:?}");
+
+    let sub = r.0.join("libs/sub");
+    for (key, value) in [
+        ("core.fsmonitor", "touch ran"),
+        ("filter.x.clean", "touch ran; cat"),
+        ("diff.external", "touch ran"),
+    ] {
+        r.git(&["-C", "libs/sub", "config", key, value]);
+    }
+    fs::write(sub.join(".gitattributes"), "* filter=x\n").unwrap();
+    fs::write(sub.join("a"), "one\ntwo\n").unwrap();
+    // Git would look for a repository further up and find the parent.
+    fs::remove_file(r.0.join("broken/.git")).unwrap();
+    fs::create_dir(r.0.join("broken/.git")).unwrap();
+    let d = r.changes();
+    let (path, module) = d.modules.iter().find(|m| m.0 == "libs/sub").unwrap();
+    assert_eq!(get(module, "a").hunks, [h(1, 0, 2, 1)], "{path}");
+    assert!(!sub.join("ran").exists() && !r.0.join("ran").exists());
+    assert_eq!(d.uncompared, [("broken".to_string(), "submodule")]);
+}

@@ -82,8 +82,23 @@ impl Tools for Workspace {
     }
 }
 
+/// The one workspace a client names, perhaps more than once. Never guess
+/// between several.
+fn chosen(list: &[Value]) -> Option<PathBuf> {
+    let mut roots = list
+        .iter()
+        .map(|r| from_uri(r.get("uri")?.as_str()?))
+        .collect::<Option<Vec<_>>>()?;
+    roots.sort();
+    roots.dedup();
+    match roots.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
 /// Ask clients with MCP roots support on the first tool call and after
-/// workspace changes. Keep at most one request pending, never a source cache
+/// workspace changes. Keep at most one request pending, queue the calls behind it, never a source cache
 /// from the previous workspace.
 pub fn serve_auto(
     input: impl BufRead,
@@ -98,24 +113,29 @@ pub fn serve_auto(
     let mut roots = false;
     let mut dirty = false;
     let mut serial = 0u64;
-    let mut pending: Option<(String, Value)> = None;
+    let mut pending: Option<String> = None;
+    let mut queue: Vec<Value> = Vec::new();
     read_loop(input, output, |req, out| {
         let method = req.get("method").and_then(Value::as_str);
-        if let Some((id, _)) = pending.as_ref()
+        if let Some(id) = pending.as_ref()
             && method.is_none()
             && req["jsonrpc"] == "2.0"
             && req["id"] == id.as_str()
         {
-            let (_, call) = pending.take().unwrap();
-            tools.root = req
-                .pointer("/result/roots")
-                .and_then(Value::as_array)
-                .and_then(|list| {
-                    let [one] = list.as_slice() else { return None };
-                    from_uri(one.get("uri")?.as_str()?)
-                });
+            pending = None;
+            // A client that cannot list roots leaves the launch folder.
+            tools.root = if req.get("error").is_some() {
+                fallback.clone()
+            } else {
+                req.pointer("/result/roots")
+                    .and_then(Value::as_array)
+                    .and_then(|list| chosen(list))
+            };
             dirty = false;
-            return respond(call, out, &mut tools);
+            for call in queue.drain(..) {
+                respond(call, out, &mut tools)?;
+            }
+            return Ok(());
         }
         if method == Some("initialize") {
             roots = req
@@ -125,25 +145,37 @@ pub fn serve_auto(
             tools.engine = None;
             tools.root = if roots { None } else { fallback.clone() };
             pending = None;
+            queue.clear();
         }
-        if roots && method == Some("notifications/roots/list_changed") {
+        let changed = roots && method == Some("notifications/roots/list_changed");
+        if changed {
             tools = Workspace::default();
             dirty = true;
-            if let Some((_, call)) = pending.take() {
-                respond(call, out, &mut tools)?
+            pending = None;
+            if queue.is_empty() {
+                return Ok(());
             }
-            return Ok(());
         }
-        if dirty && method == Some("tools/call") && req.get("id").is_some() && pending.is_none() {
-            serial += 1;
-            let id = format!("mapout-roots-{serial}");
-            serde_json::to_writer(
-                &mut *out,
-                &json!({"jsonrpc":"2.0","method":"roots/list","id":id}),
-            )?;
-            out.write_all(b"\n")?;
-            out.flush()?;
-            pending = Some((id, req));
+        let is_call = method == Some("tools/call") && req.get("id").is_some();
+        if dirty && (is_call || changed) {
+            if is_call {
+                // Far more than a client sends at once; a silent one must not grow this.
+                if queue.len() >= 64 {
+                    return respond(req, out, &mut tools);
+                }
+                queue.push(req);
+            }
+            if pending.is_none() {
+                serial += 1;
+                let id = format!("mapout-roots-{serial}");
+                serde_json::to_writer(
+                    &mut *out,
+                    &json!({"jsonrpc":"2.0","method":"roots/list","id":id}),
+                )?;
+                out.write_all(b"\n")?;
+                out.flush()?;
+                pending = Some(id);
+            }
             return Ok(());
         }
         respond(req, out, &mut tools)

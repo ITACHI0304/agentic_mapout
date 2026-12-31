@@ -8,7 +8,7 @@ const JS_EXTENSIONS: &[&str] = &[
 ];
 
 /// Joins a relative path onto a directory. `None` when it leaves the root.
-fn join(dir: &str, rel: &str) -> Option<String> {
+pub(crate) fn join(dir: &str, rel: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
     for part in rel.split('/') {
         match part {
@@ -448,6 +448,18 @@ impl Graph {
                 Config::Cargo { name, .. } if name == wanted => self.library_of(*c),
                 _ => None,
             })
+    }
+
+    /// Root files of the crates here with this name, libraries before programs.
+    pub fn crates_named(&self, name: &str) -> Vec<u32> {
+        let named = self.configs.iter().filter(
+            |c| matches!(&self.file(**c).config, Config::Cargo { name: own, .. } if own == name),
+        );
+        let roots = |c: &u32| {
+            let main = within(parent_dir(&self.file(*c).path), "src/main.rs");
+            [self.library_of(*c), self.file_at(&main)]
+        };
+        named.flat_map(roots).flatten().collect()
     }
 
     /// File of the module declared by `mod name;` in `file`, below the inline

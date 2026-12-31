@@ -716,6 +716,11 @@ type Contents = (Vec<u8>, crate::facts::Stamp);
 
 /// The file's bytes with the metadata of the very file that was opened.
 fn read_bytes(path: &Path, root: &Path) -> std::io::Result<Option<Contents>> {
+    read_up_to(path, root, MAX_FILE)
+}
+
+/// Nothing if the file is larger than `most`.
+fn read_up_to(path: &Path, root: &Path, most: u64) -> std::io::Result<Option<Contents>> {
     // Opening a pipe would wait forever, so look before opening.
     if !std::fs::symlink_metadata(path)?.is_file() {
         return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -725,12 +730,23 @@ fn read_bytes(path: &Path, root: &Path) -> std::io::Result<Option<Contents>> {
     if !is_inside(path, root, stamp.inode) {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    if stamp.size > MAX_FILE {
+    if stamp.size > most {
         return Ok(None);
     }
     let mut bytes = Vec::with_capacity(stamp.size as usize + 1);
-    file.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-    Ok((bytes.len() as u64 <= MAX_FILE).then_some((bytes, stamp)))
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= most).then_some((bytes, stamp)))
+}
+
+/// Whether a file too large to index holds a name. One too large to search,
+/// or that cannot be read, might.
+pub(crate) fn large_file_contains(root: &Path, path: &str, name: &str) -> bool {
+    const SEARCHED_BYTES: u64 = 32 * MAX_FILE;
+    let contents = read_up_to(&root.join(path), root, SEARCHED_BYTES);
+    let Ok(Some((bytes, _))) = contents else {
+        return true;
+    };
+    memchr::memmem::find(&bytes, name.as_bytes()).is_some()
 }
 
 /// Text of a regular file without following links or blocking on pipes.
@@ -824,6 +840,23 @@ mod tests {
             let _ = send.send(open_regular(&pipe).is_err());
         });
         assert!(recv.recv_timeout(Duration::from_secs(2))?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_large_file_is_not_searched_through_a_link() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path().canonicalize()?;
+        let root = dir.join("root");
+        std::fs::create_dir_all(dir.join("outside"))?;
+        std::fs::create_dir(&root)?;
+        std::fs::write(dir.join("outside/big.py"), "text")?;
+        std::os::unix::fs::symlink(dir.join("outside"), root.join("sub"))?;
+        // Unread, so nobody can say that the name is not there.
+        assert!(large_file_contains(&root, "sub/big.py", "name"));
+        std::fs::write(root.join("big.py"), "text")?;
+        assert!(!large_file_contains(&root, "big.py", "name"));
         Ok(())
     }
 

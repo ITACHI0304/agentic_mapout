@@ -574,6 +574,85 @@ fn several_names_share_one_limit() {
     // A path may contain spaces.
     p.write("src/a b.py", "def odd(): ...\n");
     assert!(find(&p, "src/a b.py:odd", 600).starts_with("odd  src/a b.py:1\n"));
+    // Several names are still several when the first one is a place.
+    let answer = find(&p, "src/store.py:make src/other.py:Other.get", 600);
+    assert!(answer.contains("make  src/store.py"), "{answer}");
+    assert!(answer.contains("Other.get  src/other.py"), "{answer}");
+}
+
+#[test]
+fn a_few_namesakes_are_each_answered() {
+    let p = project(
+        "=== a.py
+def go(): ...
+go()
+=== b.py
+def go(): ...
+go()
+",
+    );
+    let answer = p.engine().impact(Some("go"), None, 800).unwrap();
+    for file in ["a.py:1", "b.py:1"] {
+        assert!(answer.contains(file), "{answer}");
+    }
+    assert!(!answer.contains("symbols match"), "{answer}");
+}
+
+#[test]
+fn two_prototypes_and_a_body_are_one_symbol() {
+    let p = project(
+        "=== a.h
+int foo(int x);
+=== b.c
+int foo(int x);
+int use1(void) { return foo(1); }
+=== z.c
+int foo(int x) { return x; }
+",
+    );
+    let answer = find(&p, "foo", 600);
+    assert_eq!(answer.matches("foo  z.c:1").count(), 1, "{answer}");
+}
+
+#[test]
+fn a_large_file_is_mentioned_only_if_it_holds_the_name() {
+    let p = project(
+        "=== a.py
+def real(): ...
+",
+    );
+    p.write("big.py", "# filler\n".repeat(150_000));
+    assert!(!find(&p, "real", 600).contains("big.py"));
+    p.write("big.py", format!("{}real\n", "# filler\n".repeat(150_000)));
+    assert!(find(&p, "real", 600).contains("big.py"));
+}
+
+#[test]
+fn shorthand_exports_and_mixins_keep_their_callers() {
+    let p = project(
+        "=== lib.js
+function a() {}
+module.exports = { a }
+=== use.js
+const lib = require('./lib')
+function u() {
+  lib.a()
+}
+=== m.py
+class Misc:
+    def doubles(self, s):
+        return s
+class View:
+    def view(self):
+        return self.doubles(1)
+class Widget(Misc, View):
+    pass
+",
+    );
+    let answer = find(&p, "a", 600);
+    assert!(answer.contains("use.js"), "{answer}");
+    let answer = find(&p, "doubles", 600);
+    assert!(answer.contains("return self.doubles(1)"), "{answer}");
 }
 
 #[test]
@@ -1220,4 +1299,184 @@ fn unicode_routes_fit_the_shared_token_estimate() {
         "{answer}"
     );
     assert!(tokens(&answer) <= 70, "{answer}");
+}
+
+#[test]
+fn impact_answers_several_names_and_a_few_namesakes() {
+    let p = project(
+        "=== a.py
+def one(): ...
+def two(): ...
+one()
+two()
+",
+    );
+    for name in ["b", "c", "d"] {
+        p.write(&format!("{name}.py"), "def go(): ...\ngo()\n");
+    }
+    let impact = |name: &str, limit| p.engine().impact(Some(name), None, limit).unwrap();
+    let answer = impact("one a.py:two, missing", 800);
+    for part in ["one a.py:1\n", "two a.py:2\n", "no symbol named `missing`"] {
+        assert!(answer.contains(part), "{answer}");
+    }
+    let answer = impact("go", 800);
+    assert_eq!(answer.matches("used 1x:").count(), 3, "{answer}");
+    // Without room for all of them in full there is a choice instead.
+    for i in 0..60 {
+        let text = "from d import go\ndef caller(): go()\n";
+        p.write(&format!("users/of_the_last_{i}.py"), text);
+    }
+    let answer = impact("go", 300);
+    assert!(answer.starts_with("3 symbols match"), "{answer}");
+    assert!(tokens(&impact("one two", 100)) <= 100);
+}
+
+#[test]
+fn impact_says_where_uncertain_uses_are() {
+    let p = project(
+        "=== a.py
+class A:
+    def run(self): ...
+class B:
+    def run(self): ...
+def maybe(x): x.run()
+=== b.py
+def perhaps(x):
+    x.run()
+    x.run()
+    x.run()
+    x.run()
+",
+    );
+    let answer = p.engine().impact(Some("A.run"), None, 800).unwrap();
+    assert!(
+        answer.contains("+5 uses uncertain: a.py:5 b.py:2,3,4,…\n"),
+        "{answer}"
+    );
+    assert!(!answer.contains("complete list"), "{answer}");
+    for i in 0..40 {
+        p.write(&format!("more/m{i}.py"), "def f(x): x.run()\n");
+    }
+    let answer = p.engine().impact(Some("A.run"), None, 800).unwrap();
+    assert!(answer.contains("+27 files with uncertain uses"), "{answer}");
+}
+
+#[test]
+fn impact_claims_a_complete_list_only_where_find_does() {
+    let p = project(
+        "=== a.py
+class Shape: ...
+def area(): ...
+def other(): ...
+def scale(): ...
+def width(): ...
+Alias = Shape
+area()
+=== b.py
+from a import other, scale
+print(getattr(x, 'width'))
+other()
+=== test_b.py
+from a import scale
+def test_scale(): scale()
+=== c.rs
+fn solo() {}
+fn main() { solo() }
+",
+    );
+    let both = |name: &str| {
+        let impact = p.engine().impact(Some(name), None, 800).unwrap();
+        let is_claimed = |text: &str| text.contains("complete list");
+        assert!(!is_claimed(&impact) || is_claimed(&find(&p, name, 800)));
+        impact
+    };
+    assert!(both("area").contains("used 1x:\na.py: 7\ncomplete list\n"));
+    assert!(both("other").contains("complete list\n"));
+    assert!(both("scale").contains("complete list outside tests\n"));
+    // Another name for it, whose uses impact does not follow.
+    assert!(!both("Shape").contains("complete list"));
+    // Not claimed for this language.
+    assert!(!both("solo").contains("complete list"));
+    // Too little room to show every use.
+    let many = "from a import area\ndef caller(): area()\n";
+    for i in 0..60 {
+        p.write(&format!("users/of_the_area_{i}.py"), many);
+    }
+    let answer = p.engine().impact(Some("area"), None, 200).unwrap();
+    assert!(!answer.contains("complete list"), "{answer}");
+}
+
+#[test]
+fn a_function_kept_as_a_default_is_not_all_accounted_for() {
+    let p = project(
+        "=== a.py
+def escape(text): ...
+def dump(value, *, escape=escape):
+    return escape(value)
+def load(
+    value,
+    using: object = (escape, 1),
+): return using[0](value)
+class Page:
+    def show(self, by=escape): by(1)
+short = lambda v, e=escape: e(v)
+def plain(): ...
+def once(value=plain()): ...
+",
+    );
+    let answer = find(&p, "escape", 800);
+    let claim = "complete list, except calls through parameter `escape` of dump a.py:2, `using` of load a.py:4, `by` of Page.show a.py:9 +1";
+    assert!(answer.contains(claim), "{answer}");
+    let impact = p.engine().impact(Some("escape"), None, 800).unwrap();
+    assert!(impact.contains(claim), "{impact}");
+    // The use is one of the function that has the parameter.
+    assert!(answer.contains(" 2 dump: def dump("), "{answer}");
+    assert!(find(&p, "dump", 800).contains("calls escape:1"));
+    // The result is kept here, not the function.
+    let answer = find(&p, "plain", 800);
+    assert!(answer.contains("\ncomplete list\n"), "{answer}");
+}
+
+#[test]
+fn names_from_elsewhere_say_how_many_files_use_them() {
+    let p = project("=== a.py\nfar()\n=== b.py\nfar()\n=== c.py\nfar()\n");
+    let error = || {
+        let error = p.engine().impact(Some("far"), None, 500).unwrap_err();
+        error.to_string()
+    };
+    assert!(error().contains("here: a.py:1, b.py:1, c.py:1;"));
+    p.write("d.py", "far()\n");
+    p.write("e.py", "far()\n");
+    p.write("f.py", "'far'\n");
+    let error = error();
+    assert!(error.contains("c.py:1, +2 more files;"), "{error}");
+}
+
+#[test]
+fn impact_covers_submodules_and_says_what_it_did_not_compare() {
+    let inner = project("=== lib.py\ndef keep():\n    return 1\n");
+    inner.git(&["init", "-q"]);
+    inner.commit();
+    let p = project("=== a.py\ndef one(): ...\n");
+    p.git(&["init", "-q"]);
+    p.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        inner.root().to_str().unwrap(),
+        "sub",
+    ]);
+    p.commit();
+    assert_eq!(impact(&p), "uncommitted changes: none\n");
+    p.write("sub/lib.py", "def keep():\n    return 2\n");
+    let answer = impact(&p);
+    assert!(answer.contains("1 file, 1 symbol"), "{answer}");
+    assert!(answer.contains("body changed: keep sub/lib.py:1"));
+    std::fs::remove_dir_all(p.root().join("sub")).unwrap();
+    assert_eq!(
+        impact(&p),
+        "uncommitted changes: none\nnot compared: sub (submodule)\n"
+    );
 }

@@ -639,6 +639,7 @@ impl<'t> Walker<'_, '_, 't> {
         // The function is evaluated later, but defaults and annotations now.
         let params = self.params(
             node,
+            def,
             class,
             is_classmethod || self.cx.text(name) == "__new__",
         );
@@ -774,14 +775,18 @@ impl<'t> Walker<'_, '_, 't> {
     fn params(
         &mut self,
         node: Node<'t>,
+        def: u32,
         class: Option<u32>,
         first_is_class: bool,
     ) -> Vec<(Node<'t>, TyId)> {
-        let is_static = self.cx.defs.last().is_some_and(|d| d.has(flag::STATIC));
+        let is_static = self.cx.defs[def as usize].has(flag::STATIC);
         let mut out = Vec::new();
         for param in field(node, "parameters").map(children).unwrap_or_default() {
             let annotation = field(param, "type").map(|t| self.annotation(t));
+            // Kept by the function, although worked out where it is defined.
+            let outer = self.cx.cur.replace(def);
             let default = field(param, "value").map(|v| self.expr(v));
+            self.cx.cur = outer;
             let Some(name) = param_name(param) else {
                 continue;
             };

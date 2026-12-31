@@ -1859,3 +1859,83 @@ void f() { act(); }
         p.check("a.hpp", mark, &[("?b.cc", "act()")]);
     }
 }
+
+#[test]
+fn a_rust_call_never_means_a_module() {
+    let p = project(
+        "=== Cargo.toml
+[package]
+name = \"app\"
+=== src/lib.rs
+mod paint;
+pub fn paint() -> Brush { Brush }
+pub struct Brush;
+impl Brush { pub fn dip(&self) {} }
+fn first() { paint().dip(); }
+fn second() { paint::inner(); }
+mod made;
+fn third() { made(); }
+=== src/paint.rs
+pub fn inner() {}
+=== src/made.rs
+",
+    );
+    p.check("src/lib.rs", "mod paint", &[("src/lib.rs", "paint::inner")]);
+    p.check(
+        "src/lib.rs",
+        "pub fn paint",
+        &[("src/lib.rs", "paint().dip")],
+    );
+    p.check("src/lib.rs", "pub fn dip", &[("src/lib.rs", "paint().dip")]);
+    p.check("src/lib.rs", "mod made", &[]);
+}
+
+#[test]
+fn rust_paths_can_start_with_the_name_of_a_crate() {
+    let p = project(
+        "=== one/Cargo.toml
+[package]
+name = \"my-one\"
+=== one/src/lib.rs
+pub mod style;
+pub use style::brush as tool;
+pub fn paint() {}
+=== one/src/style.rs
+pub fn paint() {}
+pub fn brush() {}
+pub struct Pen;
+impl Pen { pub fn draw(&self) {} }
+pub mod deep { pub fn paint() {} }
+=== two/Cargo.toml
+[package]
+name = \"two\"
+=== two/src/main.rs
+fn paint() {}
+fn main() {}
+",
+    );
+    let mut engine = p.engine();
+    let options = mapout::FindOptions {
+        body: false,
+        guesses: false,
+        limit: 800,
+    };
+    for (name, place) in [
+        ("my_one::paint", "paint  one/src/lib.rs:3\n"),
+        ("my_one::style::paint", "paint  one/src/style.rs:1\n"),
+        (
+            "my_one::style::deep::paint",
+            "deep.paint  one/src/style.rs:5\n",
+        ),
+        ("my_one::style::Pen::draw", "Pen.draw  one/src/style.rs:4\n"),
+        ("my_one::tool", "brush  one/src/style.rs:2\n"),
+        ("two::paint", "paint  two/src/main.rs:1\n"),
+    ] {
+        let answer = engine.find(name, options).unwrap();
+        assert!(answer.starts_with(place), "{name}: {answer}");
+        assert_eq!(answer.matches("fn ").count(), 1, "{name}: {answer}");
+    }
+    for name in ["my_one::missing", "other::paint", "my_one"] {
+        assert!(engine.find(name, options).is_err(), "{name}");
+    }
+}

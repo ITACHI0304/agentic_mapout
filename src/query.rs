@@ -1,10 +1,11 @@
 //! Finds the symbols that a name or a place refers to.
 
 use crate::Engine;
+use crate::eval::Eval;
 use crate::facts::*;
 use crate::graph::{DefId, Graph, parent_dir};
 use crate::lang::is_test_path;
-use crate::render::{place, shown};
+use crate::render::{count, place, shown};
 use anyhow::{Result, bail};
 use rustc_hash::FxHashSet;
 
@@ -63,7 +64,10 @@ pub fn look_up(engine: &Engine, query: &str) -> Result<Lookup> {
         }
         return Ok(Lookup::Symbols(found));
     }
-    let found = named(g, query);
+    let mut found = named(g, query);
+    if found.is_empty() {
+        found = in_crate(g, query);
+    }
     if found.is_empty() {
         bail!(unknown(engine, query));
     }
@@ -72,7 +76,10 @@ pub fn look_up(engine: &Engine, query: &str) -> Result<Lookup> {
 
 /// Whether a text is a path here, perhaps followed by a line or name.
 pub fn is_place(engine: &Engine, text: &str) -> bool {
-    split_path(engine, text.trim()).is_some()
+    // What follows a path is one word. More words mean a list of names.
+    split_path(engine, text.trim()).is_some_and(|(_, rest)| {
+        !rest.is_some_and(|r| r.contains(|c: char| c.is_whitespace() || c == ','))
+    })
 }
 
 /// Splits off a leading path of an indexed file.
@@ -102,16 +109,45 @@ fn named(g: &Graph, query: &str) -> Vec<Symbol> {
     let Some(last) = wanted.last() else {
         return Vec::new();
     };
+    let ids = g.defs_named(last, None).into_iter();
+    symbols_of(g, ids.filter(|id| matches(g, *id, &wanted)))
+}
+
+/// What a Rust path that starts with the name of a crate here leads to.
+fn in_crate(g: &Graph, query: &str) -> Vec<Symbol> {
+    let parts: Vec<&str> = query.split("::").collect();
+    let [name, path @ ..] = parts.as_slice() else {
+        return Vec::new();
+    };
+    let mut found: Vec<DefId> = Vec::new();
+    for root in g.crates_named(name) {
+        found.extend(Eval::new(g).at_path(root, path));
+    }
+    symbols_of(g, found.into_iter())
+}
+
+fn symbols_of(g: &Graph, ids: impl Iterator<Item = DefId>) -> Vec<Symbol> {
     let mut seen: FxHashSet<DefId> = FxHashSet::default();
     let mut out: Vec<Symbol> = Vec::new();
-    for id in g.defs_named(last, None) {
-        if g.def(id).kind == Kind::Test || seen.contains(&id) || !matches(g, id, &wanted) {
+    for id in ids {
+        if g.def(id).kind == Kind::Test || seen.contains(&id) {
             continue;
         }
         let mut symbol = g.same_symbol(id);
         symbol.sort_by_key(|d| (g.def(*d).has(flag::DECL), *d));
+        // Two prototypes of one body are one symbol.
+        let shared = out
+            .iter_mut()
+            .find(|s| symbol.iter().any(|d| s.contains(d)));
         seen.extend(&symbol);
-        out.push(symbol);
+        match shared {
+            Some(known) => {
+                known.extend(symbol);
+                known.sort_by_key(|d| (g.def(*d).has(flag::DECL), *d));
+                known.dedup();
+            }
+            None => out.push(symbol),
+        }
     }
     out.sort_by_key(|s| {
         let file = &g.file(s[0].file).path;
@@ -153,14 +189,23 @@ fn unknown(engine: &Engine, query: &str) -> String {
         text += &format!("; close: {}", places.join(", "));
     }
     if wanted.len() <= 1 {
-        let uses = g.files.iter().filter_map(|f| {
-            let sym = f.strings.find(name)?;
-            let used = f.refs.iter().find(|r| r.name == sym)?;
+        let mut files = g.files.iter().filter(|f| {
+            // Counts are at hand where the references are not.
+            let counts = || crate::store::reference_counts(f);
+            let sym = f.strings.find(name);
+            sym.is_some_and(|sym| counts().iter().any(|c| c.0 == sym))
+        });
+        let uses = files.by_ref().take(3).filter_map(|f| {
+            let used = f.refs.iter().find(|r| f.str(r.name) == name)?;
             Some(format!("{}:{}", shown(&f.path), used.line))
         });
-        let uses: Vec<String> = uses.take(3).collect();
+        let uses: Vec<String> = uses.collect();
         if !uses.is_empty() {
             text += &format!("; used but not defined here: {}", uses.join(", "));
+            match files.count() {
+                0 => {}
+                more => text += &format!(", +{}", count(more, "more file")),
+            }
         }
     }
     let needle = if wanted.len() <= 1 { name } else { query };

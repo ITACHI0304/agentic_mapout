@@ -588,3 +588,36 @@ fn private_index_and_no_link_reads() -> anyhow::Result<()> {
     assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o600);
     Ok(())
 }
+
+#[test]
+fn a_second_checkout_is_left_out_but_a_submodule_is_not() {
+    let p = project("=== a.py\ndef one(): ...\n");
+    p.git(&["init", "-q"]);
+    p.commit();
+    p.git(&["worktree", "add", "-q", "--detach", "trees/second"]);
+    p.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        p.root().to_str().unwrap(),
+        "worktrees/sub",
+    ]);
+    let mut engine = p.engine();
+    engine.refresh().unwrap();
+    assert_eq!(paths(&engine), ["a.py", "worktrees/sub/a.py"]);
+    // Opened itself, it is the project.
+    let mut engine = Engine::open(&p.root().join("trees/second")).unwrap();
+    engine.refresh().unwrap();
+    assert_eq!(paths(&engine), ["a.py"]);
+
+    // Beside a bare repository the worktrees are all there is.
+    let bare = project("=== x\n");
+    let source = p.root().to_str().unwrap();
+    bare.git(&["clone", "-q", "--bare", source, ".git"]);
+    bare.git(&["worktree", "add", "-q", "--detach", "main"]);
+    let mut engine = bare.engine();
+    engine.refresh().unwrap();
+    assert_eq!(paths(&engine), ["main/a.py"]);
+}

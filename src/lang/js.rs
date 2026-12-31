@@ -1508,7 +1508,11 @@ impl<'t> Walker<'_, '_> {
                 "method_definition" => Some(item),
                 _ => value.filter(|v| is_function(*v)),
             };
-            let Some(sym) = self.key(key) else {
+            let shorthand = item.kind() == "shorthand_property_identifier";
+            let Some(sym) = self
+                .key(key)
+                .or_else(|| shorthand.then(|| self.cx.node_sym(item)))
+            else {
                 self.visit(item);
                 continue;
             };

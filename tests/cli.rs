@@ -1468,3 +1468,56 @@ fn brake_skips_identical_hints_but_keeps_changed_imports_and_source() {
         "{changed}"
     );
 }
+
+#[test]
+fn paths_can_be_relative_to_the_current_folder() {
+    let p = project(
+        "=== .mapout/x
+=== top.py
+def top(): ...
+=== src/a.py
+def one(): ...
+def two(): one()
+=== src/deep/b.py
+def three(): ...
+=== lib/a.py
+def far(): ...
+",
+    );
+    let from = |dir: &str, args: &[&str]| {
+        let out = run(&p.root().join(dir), args);
+        assert!(out.status.success(), "{dir} {args:?}: {out:?}");
+        text(&out.stdout)
+    };
+    for (dir, args, expected) in [
+        ("src", &["find", "a.py:1"][..], "one  src/a.py:1"),
+        ("src", &["find", "./a.py:two", "one"], "two  src/a.py:2"),
+        ("src/deep", &["find", "../a.py:one"], "one  src/a.py:1"),
+        ("src/deep", &["find", "../../lib/a.py:1"], "far  lib/a.py:1"),
+        ("src", &["impact", "a.py:1"], "one src/a.py:1"),
+        ("src", &["map", "deep"], "three"),
+        ("src", &["find", "--session", "s", "a.py:1-1"], "def one()"),
+        // What was meant from the root still is.
+        ("src", &["find", "lib/a.py:1"], "far  lib/a.py:1"),
+        ("src", &["find", "top.py:1"], "top  top.py:1"),
+    ] {
+        let answer = from(dir, args);
+        assert!(answer.contains(expected), "{dir} {args:?}: {answer}");
+    }
+    let out = run(&p.root().join("src"), &["find", "../../a.py:1"]);
+    assert!(!out.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_home_is_still_the_home_folder() {
+    let p = project("=== real/.git/x\n=== real/work/a.py\ndef one(): ...\n");
+    std::os::unix::fs::symlink(p.root().join("real"), p.root().join("home")).unwrap();
+    let out = mapout(&p.root().join("real/work"))
+        .env("HOME", p.root().join("home"))
+        .args(["find", "one"])
+        .output()
+        .unwrap();
+    assert!(text(&out.stdout).starts_with("one  a.py:1"), "{out:?}");
+    assert!(p.root().join("real/work/.mapout").exists());
+}

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -33,16 +34,35 @@ pub struct Change {
     pub hunks: Vec<Hunk>,
     pub binary: bool,
 }
+impl Change {
+    /// The same change as seen from outside of a submodule.
+    pub(crate) fn inside(mut self, module: &str) -> Change {
+        if !module.is_empty() {
+            self.path = format!("{module}/{}", self.path);
+            self.old_path = self.old_path.map(|old| format!("{module}/{old}"));
+        }
+        self
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff {
     pub base: Option<String>,
     pub changes: Vec<Change>,
+    /// Submodules by path, each compared with the commit recorded for it.
+    pub modules: Vec<(String, Diff)>,
+    /// Paths that may have changed, and why nobody can tell.
+    pub uncompared: Vec<(String, &'static str)>,
 }
 
 const FILE_LIMIT: usize = 1024 * 1024;
 const OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
 const MAX_FILES: usize = 100_000;
 const MAX_HUNKS: usize = 250_000;
+/// Submodules that are compared, at any depth below the project.
+const MAX_MODULES: usize = 64;
+const MAX_MODULE_DEPTH: usize = 4;
+const UNREADABLE: &str = "cannot be read";
+const MODULE: &str = "submodule";
 
 struct Git<'a> {
     root: &'a Path,
@@ -52,11 +72,15 @@ struct Git<'a> {
 
 impl<'a> Git<'a> {
     fn open(root: &'a Path) -> Result<Self> {
+        Self::open_until(root, Instant::now() + Duration::from_secs(30))
+    }
+
+    fn open_until(root: &'a Path, deadline: Instant) -> Result<Self> {
         ensure!(root.is_dir(), "not a git repository");
         let mut git = Self {
             root,
             overrides: vec![],
-            deadline: Instant::now() + Duration::from_secs(30),
+            deadline,
         };
         git.keep_user_settings()?;
         ensure!(
@@ -359,11 +383,31 @@ fn patch_line(change: &mut Change, line: &[u8], count: &mut usize) -> Result<()>
 
 type Deletions = BTreeMap<String, (String, String)>;
 
-// --raw -z -p emits all names first, then one patch per record in the same
-// order. A file type transition has two patches (delete, then add).
+/// A name in a patch header, quoted the way git does with `core.quotePath`.
+fn quoted(prefix: &str, path: &str) -> String {
+    let is_plain = |b: u8| (b' '..0x7f).contains(&b) && !matches!(b, b'"' | b'\\');
+    if path.bytes().all(is_plain) {
+        return format!("{prefix}{path}");
+    }
+    let mut out = format!("\"{prefix}");
+    for b in path.bytes() {
+        match b {
+            b if is_plain(b) => out.push(b as char),
+            b'"' | b'\\' => out.extend(['\\', b as char]),
+            7..=13 => out.extend(['\\', b"abtnvfr"[b as usize - 7] as char]),
+            b => out += &format!("\\{b:03o}"),
+        }
+    }
+    out + "\""
+}
+
+// --raw -z -p emits all names first, then the patches in the same order. A file
+// type transition has two (delete, then add). A file that only looks changed by
+// its timestamp has a record without a patch, as the index is not refreshed.
 fn tracked(mut data: &[u8], deleted: &mut Deletions) -> Result<BTreeMap<String, Change>> {
     let mut records = Vec::new();
     let mut patches = Vec::new();
+    let mut unchanged = BTreeSet::new();
     while data.starts_with(b":") {
         ensure!(records.len() < MAX_FILES, "too many changed files");
         let header = field(&mut data)?;
@@ -395,9 +439,18 @@ fn tracked(mut data: &[u8], deleted: &mut Deletions) -> Result<BTreeMap<String, 
             );
             deleted.insert(path.clone(), (blob.into(), mode.into()));
         }
-        patches.push(records.len());
+        let title = format!(
+            "diff --git {} {}",
+            quoted("a/", old_path.as_ref().unwrap_or(&path)),
+            quoted("b/", &path)
+        );
         if code == b'T' {
-            patches.push(records.len());
+            patches.push((records.len(), title.clone()));
+        }
+        patches.push((records.len(), title));
+        let mut modes = header.trim_start_matches(':').split_ascii_whitespace();
+        if code == b'M' && modes.next() == modes.next() {
+            unchanged.insert(records.len());
         }
         records.push(Change {
             path,
@@ -407,20 +460,32 @@ fn tracked(mut data: &[u8], deleted: &mut Deletions) -> Result<BTreeMap<String, 
             binary: false,
         });
     }
-    let mut indices = patches.into_iter();
+    let mut patches = patches.into_iter();
     let mut current: Option<&mut Change> = None;
     let mut count = 0;
     for line in data.split(|b| *b == b'\n') {
         let line = line.strip_prefix(&[0]).unwrap_or(line);
         if line.starts_with(b"diff --git ") {
-            let index = indices.next().context("unexpected git patch")?;
+            let index = loop {
+                let (index, title) = patches.next().context("unexpected git patch")?;
+                if title.as_bytes() == line {
+                    break index;
+                }
+                ensure!(unchanged.contains(&index), "incomplete git patches");
+            };
+            unchanged.remove(&index);
             current = records.get_mut(index);
         } else if let Some(change) = current.as_deref_mut() {
             patch_line(change, line, &mut count)?;
         }
     }
-    ensure!(indices.len() == 0, "incomplete git patches");
-    Ok(records.into_iter().map(|c| (c.path.clone(), c)).collect())
+    ensure!(
+        patches.all(|(index, _)| unchanged.contains(&index)),
+        "incomplete git patches"
+    );
+    let records = records.into_iter().enumerate();
+    let changed = records.filter(|(i, _)| !unchanged.contains(i));
+    Ok(changed.map(|(_, c)| (c.path.clone(), c)).collect())
 }
 
 fn new_content(root: &Path, path: &str, limit: usize) -> Result<Option<Vec<u8>>> {
@@ -461,36 +526,171 @@ fn new_content(root: &Path, path: &str, limit: usize) -> Result<Option<Vec<u8>>>
 pub fn diff(root: &Path, base: Option<&str>) -> anyhow::Result<Diff> {
     let git = Git::open(root)?;
     let base = git.base(base)?;
+    let mut diff = compared(&git, base)?;
+    add_modules(&git, &mut diff, 1)?;
+    Ok(diff)
+}
+
+/// Compares each submodule with the commit that the base records for it. The
+/// parent's own diff leaves them out, as git would run in them unhardened.
+fn add_modules(git: &Git<'_>, diff: &mut Diff, depth: usize) -> Result<()> {
+    let Some(base) = &diff.base else {
+        return Ok(());
+    };
+    let listed = git.required(&["ls-tree", "-r", "-d", "-z", base], OUTPUT_LIMIT)?;
+    let mut listed = listed.as_slice();
+    let mut found: Vec<(String, String)> = Vec::new();
+    while !listed.is_empty() {
+        let entry = field(&mut listed)?;
+        let (header, path) = entry.split_once('\t').context("invalid git tree")?;
+        if let Some(id) = header.strip_prefix("160000 commit ") {
+            check_path(path)?;
+            found.push((path.into(), id.into()));
+        }
+    }
+    let results: Vec<Option<Result<Diff>>> = found
+        .par_iter()
+        .take(MAX_MODULES)
+        .map(|(path, id)| {
+            let dir = git.root.join(path);
+            // Without a checkout there is nothing in it to change.
+            if is_real_dir(git.root, path) && fs::symlink_metadata(dir.join(".git")).is_err() {
+                return None;
+            }
+            Some(module(git, path, id, depth))
+        })
+        .collect();
+    let left = found.len() - results.len();
+    let results = results
+        .into_iter()
+        .chain((0..left).map(|_| Some(Err(anyhow!("too many submodules")))));
+    for ((path, _), result) in found.into_iter().zip(results) {
+        match result {
+            None => {}
+            Some(Err(_)) => diff.uncompared.push((path, MODULE)),
+            Some(Ok(mut inner)) => {
+                let within = |inner: String| format!("{path}/{inner}");
+                let modules = std::mem::take(&mut inner.modules);
+                diff.modules
+                    .extend(modules.into_iter().map(|(p, d)| (within(p), d)));
+                let uncompared = std::mem::take(&mut inner.uncompared);
+                diff.uncompared
+                    .extend(uncompared.into_iter().map(|(p, why)| (within(p), why)));
+                diff.modules.push((path, inner));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn module(parent: &Git<'_>, path: &str, id: &str, depth: usize) -> Result<Diff> {
+    ensure!(depth <= MAX_MODULE_DEPTH, "submodules nest too deep");
+    ensure!(is_real_dir(parent.root, path), "not a folder");
+    let root = parent.root.join(path);
+    let git = Git::open_until(&root, parent.deadline)?;
+    // With a broken `.git` in it, git would answer for the parent.
+    let prefix = git.required(&["rev-parse", "--show-prefix"], FILE_LIMIT)?;
+    ensure!(prefix == b"\n", "not a repository of its own");
+    let base = git.resolve(id)?.context("unknown commit")?;
+    let mut diff = compared(&git, Some(base))?;
+    add_modules(&git, &mut diff, depth + 1)?;
+    Ok(diff)
+}
+
+/// Whether a path leads to a folder without passing through a link.
+fn is_real_dir(root: &Path, path: &str) -> bool {
+    let mut full = root.to_owned();
+    Path::new(path).components().all(|part| {
+        full.push(part);
+        fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_dir())
+    })
+}
+
+/// Git gives up on the whole comparison when it cannot read one file. These are
+/// the files that look changed and cannot be read.
+fn unreadable(git: &Git<'_>, id: &str) -> Result<Vec<String>> {
+    let data = git.required(
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=d",
+            "-z",
+            "--relative",
+            "--ignore-submodules=all",
+            id,
+            "--",
+            ".",
+        ],
+        OUTPUT_LIMIT,
+    )?;
+    let mut names = data.as_slice();
+    let mut out = Vec::new();
+    while !names.is_empty() {
+        let path = path_field(&mut names)?;
+        let full = git.root.join(&path);
+        let is_file = fs::symlink_metadata(&full).is_ok_and(|m| m.is_file());
+        if is_file && fs::File::open(full).is_err() {
+            out.push(path);
+        }
+    }
+    Ok(out)
+}
+
+fn compared(git: &Git<'_>, base: Option<String>) -> Result<Diff> {
+    let root = git.root;
     let mut deleted = Deletions::new();
+    let mut uncompared: Vec<(String, &'static str)> = Vec::new();
     let mut changes = if let Some(id) = &base {
-        let data = git.required(
-            &[
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--raw",
-                "--no-abbrev",
-                "-z",
-                "--patch",
-                "-U0",
-                "--inter-hunk-context=0",
-                "--relative",
-                "--find-renames",
-                "-l1000",
-                "--ignore-submodules=all",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                id,
-                "--",
-                ".",
-            ],
-            OUTPUT_LIMIT,
-        )?;
+        let mut args = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--patch",
+            "-U0",
+            "--inter-hunk-context=0",
+            "--relative",
+            "--find-renames",
+            "-l1000",
+            "--ignore-submodules=all",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            id,
+            "--",
+            ".",
+        ];
+        let data = match git.run(&args, OUTPUT_LIMIT)? {
+            Some(data) => data,
+            None => {
+                let paths = unreadable(git, id)?;
+                ensure!(!paths.is_empty(), "git command failed");
+                let excluded = paths.iter().map(|p| format!(":(exclude,literal){p}"));
+                let excluded: Vec<String> = excluded.collect();
+                args.extend(excluded.iter().map(String::as_str));
+                let data = git.required(&args, OUTPUT_LIMIT)?;
+                uncompared.extend(paths.into_iter().map(|p| (p, UNREADABLE)));
+                data
+            }
+        };
         tracked(&data, &mut deleted)?
     } else {
         BTreeMap::new()
     };
+    // Git takes a file in a closed folder for a deleted one.
+    changes.retain(|path, change| {
+        let is_closed = change.status == Status::Deleted
+            && fs::symlink_metadata(root.join(path))
+                .is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
+        if is_closed {
+            deleted.remove(path);
+            uncompared.push((path.clone(), UNREADABLE));
+        }
+        !is_closed
+    });
     let mut hunk_count = 0;
     let mut deleted_sizes = BTreeSet::new();
     for change in changes.values_mut() {
@@ -503,7 +703,7 @@ pub fn diff(root: &Path, base: Option<&str>) -> anyhow::Result<Diff> {
             ));
         } else if !change.binary
             && change.hunks.is_empty()
-            && let Some(bytes) = new_content(root, &change.path, 8000)?
+            && let Ok(Some(bytes)) = new_content(root, &change.path, 8000)
         {
             // Mode-only changes and exact renames have no binary patch marker.
             change.binary = bytes.contains(&0);
@@ -525,15 +725,20 @@ pub fn diff(root: &Path, base: Option<&str>) -> anyhow::Result<Diff> {
         }
         check_path(path)?;
         ensure!(changes.len() < MAX_FILES, "too many changed files");
-        let Some(bytes) = new_content(root, path, FILE_LIMIT + 1)? else {
-            continue;
+        let bytes = match new_content(root, path, FILE_LIMIT + 1) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(_) => {
+                uncompared.push((path.into(), UNREADABLE));
+                continue;
+            }
         };
         if bytes.len() > FILE_LIMIT {
             continue;
         }
         if let Some((blob, mode)) = deleted.remove(path) {
             changes.remove(path);
-            if let Some(change) = recreated(&git, path, &blob, &mode, &bytes)? {
+            if let Some(change) = recreated(git, path, &blob, &mode, &bytes)? {
                 hunk_count += change.hunks.len();
                 ensure!(hunk_count <= MAX_HUNKS, "too many git hunks");
                 changes.insert(path.into(), change);
@@ -590,6 +795,8 @@ pub fn diff(root: &Path, base: Option<&str>) -> anyhow::Result<Diff> {
     Ok(Diff {
         base,
         changes: changes.into_values().collect(),
+        modules: Vec::new(),
+        uncompared,
     })
 }
 

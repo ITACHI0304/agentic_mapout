@@ -1386,8 +1386,10 @@ fn item_value(item: &Item) -> Value {
         items.map(|v| item_value(&Item::Value(v.clone()))).collect()
     } else if let Some(text) = item.as_str() {
         Value::from(text)
+    } else if let Some(flag) = item.as_bool() {
+        Value::from(flag)
     } else {
-        // Numbers, booleans and dates only need to be comparable.
+        // Numbers and dates only need to be comparable.
         json!({ "other": item.to_string().trim() })
     }
 }

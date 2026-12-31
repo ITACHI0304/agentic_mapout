@@ -98,7 +98,7 @@ pub struct Eval<'g> {
     /// Some part of the current computation hit a step or depth limit.
     cutoff: bool,
     owners: FxHashMap<(u32, TyId), Vec<DefId>>,
-    candidates: FxHashMap<(String, Lang, bool), Rc<[DefId]>>,
+    candidates: FxHashMap<(String, Lang, bool, bool), Rc<[DefId]>>,
     /// Files that a C or C++ file sees through its includes.
     included: FxHashMap<u32, Rc<[u32]>>,
 }
@@ -213,6 +213,22 @@ impl<'g> Eval<'g> {
                 defs.push(*def);
             }
         }
+        // `name()` next to a module of that name is a function or macro that
+        // may have been made where it cannot be seen.
+        let is_rust_call = self.g.file(file).lang == Lang::Rust && r.kind == RefKind::Call;
+        if is_rust_call && !defs.is_empty() {
+            defs.retain(|d| self.g.def(*d).kind != Kind::Module);
+            if defs.is_empty() {
+                return Resolution::Unknown;
+            }
+        }
+        // And what stands before `::` is not the function.
+        if self.g.file(file).lang == Lang::Rust && r.kind == RefKind::Type {
+            let is_other = |d: &DefId| !self.g.def(*d).kind.is_callable();
+            if defs.iter().any(is_other) {
+                defs.retain(is_other);
+            }
+        }
         if self.g.file(file).lang.family() == Lang::C && defs.len() <= 256 {
             self.add_bodies(&mut defs);
         }
@@ -303,12 +319,14 @@ impl<'g> Eval<'g> {
         let member = matches!(facts.ty(facts.ref_target(r)), Ty::Attr(..));
         let name = facts.str(r.name).to_string();
         let family = facts.lang.family();
+        let is_rust_call = facts.lang == Lang::Rust && r.kind == RefKind::Call;
         let g = self.g;
         self.candidates
-            .entry((name, family, member))
-            .or_insert_with_key(|(name, family, member)| {
+            .entry((name, family, member, is_rust_call))
+            .or_insert_with_key(|(name, family, member, is_rust_call)| {
                 let all = g.defs_named(name, Some(*family));
                 all.into_iter()
+                    .filter(|d| !is_rust_call || g.def(*d).kind != Kind::Module)
                     .filter(|d| match member {
                         true => g.is_member(*d),
                         false => !g.is_member(*d),
@@ -372,6 +390,44 @@ impl<'g> Eval<'g> {
             .cpp_bases
             .iter()
             .any(|base| virtuals.contains(base))
+    }
+
+    /// What a Rust path means from outside of the crate with this root file.
+    pub fn at_path(&mut self, root: u32, path: &[&str]) -> Vec<DefId> {
+        self.steps = 0;
+        self.cutoff = false;
+        let mut targets = vec![Target::Place(Place::File(root))];
+        for name in path {
+            let mut next = Vec::new();
+            for target in targets {
+                for value in self.value_of(target) {
+                    // Private items are named by such paths too.
+                    let scope = match &value {
+                        Val::Place(Place::File(file)) => Some((*file, 0)),
+                        Val::Module(id) => Some(self.rust_scope(*id)),
+                        _ => None,
+                    };
+                    next.extend(match scope {
+                        Some(at) => self.file_scope(at.0, at.1, name, Some(at), 0),
+                        None => self.member_targets(&value, name),
+                    });
+                }
+            }
+            targets = next;
+        }
+        let defs = targets.into_iter().filter_map(|t| match t {
+            Target::Def(id, _) => Some(id),
+            _ => None,
+        });
+        defs.collect()
+    }
+
+    /// Whether resolving `self.name` in a class needs the classes below it.
+    pub fn looks_below(&mut self, class: DefId, name: &str) -> bool {
+        self.steps = 0;
+        self.cutoff = false;
+        let found = self.member(class, name, None);
+        found.defs.is_empty() && !found.unknown
     }
 
     pub fn has_member(&mut self, class: DefId, name: &str) -> bool {
@@ -907,6 +963,9 @@ impl<'g> Eval<'g> {
             }
         }
         let mut chosen: Vec<&Val> = callees.iter().collect();
+        if self.g.file(callee.file).lang == Lang::Rust && chosen.len() > 1 {
+            chosen.retain(|v| !matches!(v, Val::Module(_) | Val::Place(_)));
+        }
         if self.g.file(callee.file).lang == Lang::Java
             && chosen.iter().any(|v| matches!(v, Val::Gives(_)))
         {
@@ -2030,6 +2089,18 @@ impl<'g> Eval<'g> {
                 && self.mro(holder).classes.iter().any(|c| classes.contains(c))
             {
                 out.push(def);
+            }
+        }
+        // A mixin may also call what a sibling base of its users defines.
+        if out.is_empty() {
+            for class in classes {
+                for heir in g.heirs(class) {
+                    for def in self.member(*heir, name, None).defs {
+                        if !out.contains(&def) {
+                            out.push(def);
+                        }
+                    }
+                }
             }
         }
         out

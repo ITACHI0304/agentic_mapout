@@ -15,9 +15,9 @@ use std::cell::{Cell, OnceCell};
 use std::cmp::Reverse;
 
 /// Symbols of one name that are each answered in full.
-const FULL: usize = 2;
+pub(crate) const FULL: usize = 2;
 /// And up to how many while they are used no more than this in total.
-const FULL_IF_SMALL: (usize, usize) = (4, 12);
+pub(crate) const FULL_IF_SMALL: (usize, usize) = (4, 12);
 /// Symbols of one name that are listed to choose from.
 const CHOICES: usize = 15;
 /// Other names of a symbol whose uses are listed as well.
@@ -25,15 +25,15 @@ const ALIASES: usize = 5;
 /// Bytes to keep free for the line about guesses.
 const GUESS_LINE: usize = 120;
 /// Bytes for saying whether the list of uses is complete.
-const COMPLETE_LINE: usize = 160;
+pub(crate) const COMPLETE_LINE: usize = 160;
 /// Tokens for saying how many names were too many.
 const NOT_ANSWERED: usize = 10;
 /// Lines without a proven link that are shown with their code.
 const UNLINKED: usize = 8;
 /// Symbols of one name whose uses are counted to find the one that is meant.
-const COUNTED: usize = 200;
+pub(crate) const COUNTED: usize = 200;
 /// Files with guesses that are listed when nothing better is known.
-const GUESSED_FILES: usize = 15;
+pub(crate) const GUESSED_FILES: usize = 15;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FindOptions {
@@ -53,14 +53,26 @@ impl FindOptions {
 
 /// Answers for each name, sharing the limit.
 pub fn find(engine: &Engine, names: &[String], options: FindOptions) -> Result<String> {
+    each(engine, names, options.limit, |name, limit| {
+        find_one(engine, name, FindOptions { limit, ..options })
+    })
+}
+
+/// The answers for several names in one, or the only one as it is.
+pub(crate) fn each(
+    engine: &Engine,
+    names: &[String],
+    limit: usize,
+    answer: impl Fn(&str, usize) -> Result<String>,
+) -> Result<String> {
     let names = split_names(engine, names);
     if let [name] = names.as_slice() {
-        return find_one(engine, name, options);
+        return answer(name, limit);
     }
     if names.is_empty() {
         bail!("give a symbol name or path:line");
     }
-    let limit = options.limit.max(MIN_LIMIT);
+    let limit = limit.max(MIN_LIMIT);
     // Each answer is followed by an empty line, and the last by a note.
     let answered = ((limit - NOT_ANSWERED) / (MIN_LIMIT + 1)).clamp(1, names.len());
     let mut note = String::new();
@@ -69,20 +81,18 @@ pub fn find(engine: &Engine, names: &[String], options: FindOptions) -> Result<S
     }
     let is_known = Cell::new(false);
     let room = limit - NOT_ANSWERED - answered;
-    let texts = share(answered, room, |i, limit| {
-        match find_one(engine, &names[i], FindOptions { limit, ..options }) {
-            Ok(text) => {
-                is_known.set(true);
-                emit(&text)
-            }
-            Err(error) => format!(
-                "{}\n",
-                cut_cost(
-                    &emit(&format!("{error:#}")),
-                    (limit.saturating_mul(7) / 2).saturating_sub(1)
-                )
-            ),
+    let texts = share(answered, room, |i, limit| match answer(&names[i], limit) {
+        Ok(text) => {
+            is_known.set(true);
+            emit(&text)
         }
+        Err(error) => format!(
+            "{}\n",
+            cut_cost(
+                &emit(&format!("{error:#}")),
+                (limit.saturating_mul(7) / 2).saturating_sub(1)
+            )
+        ),
     });
     let out = texts.join("\n") + &note;
     match is_known.get() {
@@ -141,7 +151,11 @@ fn find_one(engine: &Engine, query: &str, options: FindOptions) -> Result<String
 
 /// Lets several answers share a limit. Each gets what it needs if that is less
 /// than its part, and the others get more for it.
-fn share(answers: usize, limit: usize, answer: impl Fn(usize, usize) -> String) -> Vec<String> {
+pub(crate) fn share(
+    answers: usize,
+    limit: usize,
+    answer: impl Fn(usize, usize) -> String,
+) -> Vec<String> {
     let mut texts: Vec<String> = (0..answers).map(|i| answer(i, limit)).collect();
     // Rounded up for each, as each is counted on its own.
     let mut left = limit;
@@ -270,7 +284,7 @@ pub fn choices(
 }
 
 /// A symbol to describe, perhaps more than once until the answer fits.
-struct Subject<'a> {
+pub(crate) struct Subject<'a> {
     symbol: &'a Symbol,
     uses: &'a [Edge],
     mentions: OnceCell<Option<Mentions>>,
@@ -285,12 +299,47 @@ struct Alias {
 }
 
 impl<'a> Subject<'a> {
-    fn new(symbol: &'a Symbol, uses: &'a [Edge]) -> Self {
+    pub(crate) fn new(symbol: &'a Symbol, uses: &'a [Edge]) -> Self {
         Subject {
             symbol,
             uses,
             mentions: OnceCell::new(),
             aliases: OnceCell::new(),
+        }
+    }
+
+    fn aliases(&self, engine: &Engine, exact: &[Edge]) -> &[Alias] {
+        self.aliases
+            .get_or_init(|| aliases(engine, self.symbol, exact))
+    }
+
+    /// Whether some use goes by a name that an assignment gave the symbol.
+    pub(crate) fn has_aliases(&self, engine: &Engine, exact: &[Edge]) -> bool {
+        !self.aliases(engine, exact).is_empty()
+    }
+
+    /// Says that the uses are complete, or what else has the name. Asked only
+    /// when all of them are certain and shown. `scope` limits the claim.
+    pub(crate) fn add_completeness(
+        &self,
+        engine: &Engine,
+        page: &mut Page,
+        exact: &[Edge],
+        (is_shown, are_aliases_shown): (bool, bool),
+        scope: &str,
+        reserve: usize,
+    ) {
+        let g = engine.graph();
+        let name = g.name(self.symbol[0]);
+        let skipped = engine.skipped_mentioning(name);
+        let is_whole = is_shown && skipped.is_none();
+        if let Some(note) = skipped {
+            page.note(note);
+        }
+        let find_all = || account(engine, self.symbol, &implementations(g, self.symbol), exact);
+        if is_whole && let Some(mentions) = self.mentions.get_or_init(find_all) {
+            let aliases = (self.aliases(engine, exact), are_aliases_shown);
+            add_mentions(engine, page, name, mentions, aliases, scope, reserve);
         }
     }
 }
@@ -458,9 +507,7 @@ fn add_edges(engine: &Engine, page: &mut Page, subject: &Subject, guesses: bool,
     let (mut exact, mut guessed): (Vec<Edge>, Vec<Edge>) =
         uses.iter().partition(|e| e.confidence == Confidence::Exact);
     order(g, &mut exact, Some(home));
-    let aliases = subject
-        .aliases
-        .get_or_init(|| aliases(engine, symbol, &exact));
+    let aliases = subject.aliases(engine, &exact);
     let for_aliases: usize = aliases.iter().map(|a| alias_length(g, a)).sum();
     let for_aliases = for_aliases.min(page.room() / 3);
     let last_line = match guessed.is_empty() {
@@ -484,23 +531,8 @@ fn add_edges(engine: &Engine, page: &mut Page, subject: &Subject, guesses: bool,
     for alias in aliases {
         are_aliases_whole &= add_alias(engine, page, alias, kept);
     }
-    let skipped = engine.skipped_mentioning(name);
-    let is_whole = left.0 == 0 && guessed.is_empty() && skipped.is_none();
-    if let Some(note) = skipped {
-        page.note(note);
-    }
-    let find_all = || account(engine, symbol, &implementations(g, symbol), &exact);
-    if is_whole && let Some(mentions) = subject.mentions.get_or_init(find_all) {
-        let aliases = aliases.as_slice();
-        add_mentions(
-            engine,
-            page,
-            name,
-            mentions,
-            (aliases, are_aliases_whole),
-            reserve,
-        );
-    }
+    let is_shown = (left.0 == 0 && guessed.is_empty(), are_aliases_whole);
+    subject.add_completeness(engine, page, &exact, is_shown, "", reserve);
     if guessed.is_empty() {
         return;
     }
@@ -530,18 +562,23 @@ fn add_edges(engine: &Engine, page: &mut Page, subject: &Subject, guesses: bool,
         let left = add_uses(page, g, &guessed, "?", Detail::Names, most, reserve);
         return note_left(page, left, "possible use");
     }
-    let nearest = by_file(&guessed).take(3).map(|group| {
-        let lines: Vec<String> = group.iter().take(3).map(|e| e.line.to_string()).collect();
-        let more = if group.len() > 3 { ",…" } else { "" };
-        let path = &g.file(group[0].file).path;
-        format!("{}:{}{more}", shown(path), lines.join(","))
-    });
-    let nearest: Vec<String> = nearest.collect();
+    let nearest = first_lines(g, &guessed, 3);
     let label = format!("+{} {why}, nearest", guessed.len());
     let room = page.room().saturating_sub(reserve);
     if page.list(&label, &nearest, " ", room) == nearest.len() {
         page.note(format!("+{} {why}", guessed.len()));
     }
+}
+
+/// Where uses are in the first files, as `a.py:3,8,12,…`.
+pub(crate) fn first_lines(g: &Graph, uses: &[Edge], files: usize) -> Vec<String> {
+    let show = |group: &[Edge]| {
+        let lines: Vec<String> = group.iter().take(3).map(|e| e.line.to_string()).collect();
+        let more = if group.len() > 3 { ",…" } else { "" };
+        let path = &g.file(group[0].file).path;
+        format!("{}:{}{more}", shown(path), lines.join(","))
+    };
+    by_file(uses).take(files).map(show).collect()
 }
 
 /// Assignments and type aliases among the uses that only give a new name.
@@ -690,6 +727,7 @@ fn add_mentions(
     name: &str,
     m: &Mentions,
     (aliases, are_whole): (&[Alias], bool),
+    scope: &str,
     reserve: usize,
 ) {
     let g = engine.graph();
@@ -708,6 +746,7 @@ fn add_mentions(
     let mut names: Vec<&str> = aliases.iter().map(|a| g.name(a.symbol[0])).collect();
     names.extend(
         found
+            .clone()
             .flat_map(|m| &m.aliases)
             .chain(&m.aliases)
             .map(String::as_str),
@@ -716,10 +755,27 @@ fn add_mentions(
     names.dedup();
     let mut end = match (m.is_implicit, names.as_slice()) {
         (true, _) => "calls that do not write the name are not listed".to_string(),
-        (false, []) => "complete list".to_string(),
-        (false, [name]) => format!("complete list, alias {name} included"),
-        (false, names) => format!("complete list, aliases {} included", names.join(", ")),
+        (false, []) => format!("complete list{scope}"),
+        (false, [name]) => format!("complete list{scope}, alias {name} included"),
+        (false, names) => format!(
+            "complete list{scope}, aliases {} included",
+            names.join(", ")
+        ),
     };
+    let defaults: Vec<&str> = found
+        .flat_map(|m| &m.defaults)
+        .chain(&m.defaults)
+        .map(String::as_str)
+        .collect();
+    if let (false, [first, rest @ ..]) = (m.is_implicit, defaults.as_slice()) {
+        end += &format!(", except calls through parameter {first}");
+        for other in rest.iter().take(2) {
+            end += &format!(", {other}");
+        }
+        if rest.len() > 2 {
+            end += &format!(" +{}", rest.len() - 2);
+        }
+    }
     if !are_whole || !m.is_checked {
         end.clear();
     }

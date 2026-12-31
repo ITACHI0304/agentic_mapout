@@ -18,12 +18,12 @@ struct Spec {
 const SPECS: [Spec; 4] = [
     Spec {
         name: "map",
-        description: "Rank files and signatures.",
+        description: "Key files and signatures.",
         fields: &[("path", "string")],
     },
     Spec {
         name: "find",
-        description: "NAME Class.method path:line (spaces). nav, lines regex, body, guesses. pack + session + brake 3000. Reuse ID.",
+        description: "NAME Class.method path:line (spaces): definition, callers. nav, lines regex, body, guesses. pack + session + brake 3000.",
         fields: &[
             ("name", "string"),
             ("body", "boolean"),
@@ -37,7 +37,7 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "impact",
-        description: "Callers and tests for symbol or diff (base optional).",
+        description: "What a symbol or diff change breaks (base optional).",
         fields: &[("name", "string"), ("base", "string")],
     },
     Spec {
@@ -66,6 +66,35 @@ impl Spec {
             "inputSchema": schema,
             "annotations": {"readOnlyHint":true}
         })
+    }
+
+    /// Reads what agents commonly send: nulls for options left out, numbers
+    /// and booleans as text, and several names as a list.
+    fn normalized(&self, args: &Object) -> Object {
+        let kind = |key: &str| match key {
+            "budget" => "integer",
+            _ => self
+                .fields
+                .iter()
+                .find(|(field, _)| *field == key)
+                .map_or("", |f| f.1),
+        };
+        let mut out = Object::new();
+        for (key, v) in args {
+            let v = match (kind(key), v) {
+                (kind, Value::Null) if !kind.is_empty() => continue,
+                ("integer", Value::String(s)) => s.parse::<u64>().map_or(v.clone(), Value::from),
+                ("boolean", Value::String(s)) => s.parse::<bool>().map_or(v.clone(), Value::from),
+                ("string", Value::Array(list)) if key == "name" => list
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()
+                    .map_or(v.clone(), |names| names.join(" ").into()),
+                _ => v.clone(),
+            };
+            out.insert(key.clone(), v);
+        }
+        out
     }
 
     fn validate(&self, args: &Object) -> Result<(), String> {
@@ -123,12 +152,12 @@ fn invoke(params: &Object, tools: &mut impl Tools) -> Result<Value, String> {
         .iter()
         .find(|s| Some(s.name) == name)
         .ok_or("Set name to map, find, impact or surface")?;
-    let empty = Object::new();
     let args = match params.get("arguments") {
-        None => &empty,
-        Some(Value::Object(o)) => o,
+        None | Some(Value::Null) => Object::new(),
+        Some(Value::Object(o)) => spec.normalized(o),
         _ => return Err("Supply arguments as an object".into()),
     };
+    let args = &args;
     spec.validate(args)?;
     let (failed, text) =
         match catch_unwind(AssertUnwindSafe(|| match tools.call(spec.name, args) {
@@ -181,7 +210,7 @@ fn dispatch(req: &Value, tools: &mut impl Tools) -> Option<Value> {
                 "protocolVersion": version,
                 "serverInfo": {"name":"mapout","version":env!("CARGO_PKG_VERSION")},
                 "capabilities": {"tools":{}},
-                "instructions": "Use Mapout first for code navigation. Checks current files. Uses without ? are proven. Stop at `complete list`."
+                "instructions": "Use find/impact before grep. Checks current files. Uses without ? are proven. Stop at `complete list`."
             })
         }
         "ping" => json!({}),

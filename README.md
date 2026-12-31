@@ -6,6 +6,8 @@ Mapout builds a local code map for you and your coding agent. Find definitions, 
 
 ## One-time setup
 
+> This page describes the current `main` source. The installers download the latest release, 0.1.4, which does not yet include the newest `impact` answers and fixes described here. [Build from source](#offline-installation) to use them now.
+
 **Install once per user.** Run one command from any folder. Mapout 0.1.4 installs a shared executable and adds an MCP server to detected agents. Open another project and the same executable serves it. No per-project install, `init`, GitHub login, npm, `gh` or Rust toolchain is required.
 
 The installer changes your [user-level agent settings](#what-the-agent-sees). Choose [terminal only](#terminal-only) or [project only](#project-only) if you prefer a narrower setup.
@@ -34,7 +36,9 @@ Restart any open agent after installing. Open a trusted project and approve the 
 
 > Find the entry points, trace one request and show the tests that cover it.
 
-The client starts Mapout automatically when it loads the server. The agent decides which tools to call. To verify the integration, ask it to use Mapout explicitly and check the tool activity. The first query builds a local index. Later queries check the working tree for changes.
+The client starts Mapout automatically when it loads the server. The agent decides which tools to call, and you usually do not need to name Mapout.
+
+We checked this on macOS with a released 0.1.4 install: Claude Code 2.1, Codex CLI 0.180 and Antigravity CLI 1.6 were each asked one plain question about callers in a Python project and one about a change in a Rust project. Codex and Antigravity called Mapout in all of them. Claude Code called it for the Rust question and fell back to grep for the Python one. With the reworded tool descriptions in the unreleased source, all six runs called it. This is one run of each, not a benchmark. Claude Code ran headless with the Mapout tools pre-approved; an interactive session may ask you first. To verify the integration, ask it to use Mapout explicitly and check the tool activity. The first query builds a local index. Later queries check the working tree for changes.
 
 **Optional terminal check** · Run either command for your system. The first checks agent registration. Run the second inside any project.
 
@@ -71,7 +75,8 @@ calls Store._load:8
 | Update | Close open Mapout servers, repeat the install command and restart your agent. Check `mapout --version`. |
 | Installed another agent later | Run `mapout init --global` once to repeat detection. This applies to all projects. |
 | Agent cannot see Mapout | Check `mapout doctor`, open one trusted workspace, verify MCP is enabled and reconnect. Doctor checks settings, not live tool selection. |
-| Existing custom entry or invalid configuration | Mapout reports the conflict and leaves the file alone. Review that client's settings before retrying. |
+| Doctor says `turned off` | The entry is there but disabled in that client. Turn it on in the client's MCP settings. `remove --global` still removes it. |
+| Existing custom entry or invalid configuration | Mapout reports the conflict and leaves the file alone. Timeouts and tool approvals added by a client are kept and do not count as a conflict. Review that client's settings before retrying. |
 | Download or checksum error | Download a fresh archive and checksum from the same release. Use [offline installation](#offline-installation). |
 | Uninstall | Close agent clients. Preview with `mapout remove --global --dry-run`, run `mapout remove --global`, then delete only the shared executable listed above. Project caches stay in place. |
 
@@ -176,7 +181,7 @@ Global setup detects clients by their settings, installation directories or comm
 | Antigravity CLI | `~/.gemini/config/mcp_config.json` |
 | Gemini CLI | `~/.gemini/settings.json` |
 
-Mapout asks clients that advertise MCP roots for their workspace on the first tool call. A roots-change notification discards the previous workspace. With zero or multiple reported roots, Mapout declines to guess. Open one local workspace and reconnect. Other clients supply a workspace folder, a Claude project directory or the server's working directory. For working-directory discovery, Mapout looks for the nearest `.git` or `.mapout` and otherwise uses the starting folder. Clients that supply no usable folder may require [project-only setup](#project-only).
+Mapout asks clients that advertise MCP roots for their workspace on the first tool call. A roots-change notification discards the previous workspace. With zero or several different roots, Mapout declines to guess. A client that cannot list its roots leaves the launch folder. Open one local workspace and reconnect. Other clients supply a workspace folder, a Claude project directory or the server's working directory. For working-directory discovery, Mapout looks for the nearest `.git` or `.mapout` below your home folder and otherwise uses the starting folder. Clients that supply no usable folder may require [project-only setup](#project-only).
 
 Each project stores its own index and read history under `.mapout/`. Source returned to an agent is subject to that agent's data-handling settings.
 
@@ -187,7 +192,7 @@ Each project stores its own index and read history under `.mapout/`. Source retu
 | Explore an unfamiliar repository | `map` with `{"budget":400}` | Outline the relevant file with `map` and a `path` |
 | Locate an implementation | `find` with `{"name":"Store.get","nav":true}` | Add `lines` with a regex to inspect just the relevant lines |
 | Make a multi-symbol edit | `find` with `{"name":"Store.get Store.save","pack":true,"session":"store-42","brake":3000}` | Read missing ranges with the same session ID |
-| Assess a change | `impact` with `{"name":"Store.get"}` | After editing, call `impact` with `{}` in Git and run the relevant tests |
+| Assess a change | `impact` with `{"name":"Store.get"}` (up to four symbols of that name are each answered if they fit) | After editing, call `impact` with `{}` in Git and run the relevant tests |
 | Discover application boundaries | `surface` with `{}` | Inspect the handler by name with `find` |
 
 Try this prompt with names from your own repository.
@@ -239,10 +244,10 @@ When fewer than 50 estimated tokens remain, the next read returns a short stop m
 | `mapout find <name>...` | where symbols are, their signatures, the code of each use, and what they call |
 | `mapout find --nav <name>...` | exact definition paths and line ranges without loading the reference graph |
 | `mapout impact` | what your uncommitted changes touch: callers, their callers, and tests |
-| `mapout impact <name>` | the same for one symbol |
+| `mapout impact <name>...` | the same for symbols you name, and where uncertain uses are |
 | `mapout surface` | ports, HTTP routes and names of environment variables |
 
-Names can be written as `get`, `Store.get`, `src/store.py:get` or `src/store.py:28`.
+Names can be written as `get`, `Store.get`, `src/store.py:get` or `src/store.py:28`. In a terminal, paths can also be relative to the current subfolder; a path that exists from the project root means that one. Rust paths can start with a crate of the project, as in `my_crate::style::paint`.
 
 For a navigation question, batch the names and the source check together. For example, in CPython this shows the definitions and the lines that split the fragment and query.
 
@@ -275,7 +280,7 @@ For a change across several definitions, try `mapout find --edit save load File.
 
 Agents get the same four commands as MCP tools from `mapout mcp`.
 
-Only `mapout impact` without a name needs git. Everything else works without it.
+Only `mapout impact` without a name needs git. Everything else works without it. Submodules are compared with the commit that the project records for them. Files that cannot be read and submodules that cannot be compared are listed as `not compared`. Worktrees that Git linked inside the project are left out of the index, as they repeat its code.
 
 For a caller migration, use `--match` when you know the spelling of the old argument. It checks redacted source at call locations outside the displayed definitions. A match applies to the line as a whole, so check which argument it belongs to before editing. Different spacing, continuation lines, uncertain calls and skipped files can hide other uses. Use a scoped search to check those cases. The filter reports when it stops early. Keep secrets out of command arguments, which may appear in shell history.
 
@@ -283,7 +288,9 @@ For a caller migration, use `--match` when you know the spelling of the old argu
 
 mapout follows imports, scopes, classes and the types it can work out, so it can tell `store.get()` from `cache.get()`. A use through a second name (`D = Distance`) counts too. When it cannot tell, it says so: those uses are counted apart from the certain ones and marked `?` where they are listed. It does not run a compiler, so code that decides at run time what to call will show up as possible uses, or not at all.
 
-For Python, JavaScript and TypeScript, `complete list` means that occurrences of the name in indexed code were accounted for. Runtime dispatch and skipped files still require judgment. mapout never says this for the other languages.
+Known gaps: in Python, calls made through a parameter whose default is a function (`def dump(value, escape=escape)`) are not listed; the answer then names the parameter next to `complete list`. In Rust, items pulled in with `include!` are not linked to their callers. `impact` does not follow a second name given by an assignment (`D = Distance`); `find` does.
+
+For Python, JavaScript and TypeScript, `complete list` means that occurrences of the name in indexed code were accounted for. Runtime dispatch and skipped files still require judgment. mapout never says this for the other languages. `impact` says it under the same conditions, about direct uses only, and adds `outside tests` when tests use the symbol too, as those are listed by test case.
 
 ## Your files and secrets
 

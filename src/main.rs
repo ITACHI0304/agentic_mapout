@@ -74,10 +74,11 @@ enum Command {
     },
     /// What a change reaches: callers and tests
     Impact {
-        /// A symbol; without it, whatever git says has changed
-        name: Option<String>,
+        /// Symbols, sharing the limit; without any, whatever git says has changed
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
         /// Compare with where this branch left REF
-        #[arg(long, value_name = "REF", conflicts_with = "name")]
+        #[arg(long, value_name = "REF", conflicts_with = "names")]
         base: Option<String>,
         #[command(flatten)]
         limit: Limit,
@@ -174,6 +175,9 @@ fn run(cli: Cli) -> Result<String> {
         _ => check_root(&root)?,
     }
     let mut engine = Engine::for_command(&root)?;
+    if !is_mcp && let Ok(dir) = std::env::current_dir() {
+        engine.set_folder(&dir);
+    }
     match cli.command {
         Command::Map { path, limit } => {
             engine.map(path.as_deref(), limit.limit.unwrap_or(mapout::MAP_LIMIT))
@@ -241,9 +245,12 @@ fn run(cli: Cli) -> Result<String> {
             };
             engine.find_all(&names, options)
         }
-        Command::Impact { name, base, limit } => {
+        Command::Impact { names, base, limit } => {
             let limit = limit.limit.unwrap_or(mapout::IMPACT_LIMIT);
-            engine.impact(name.as_deref(), base.as_deref(), limit)
+            match names.is_empty() {
+                true => engine.impact(None, base.as_deref(), limit),
+                false => engine.impact_all(&names, limit),
+            }
         }
         Command::Surface { limit } => engine.surface(limit.limit.unwrap_or(mapout::SURFACE_LIMIT)),
         Command::Doctor | Command::Mcp { .. } | Command::Init { .. } | Command::Remove { .. } => {
@@ -262,7 +269,17 @@ fn client_root() -> Option<PathBuf> {
 /// The nearest folder that is a project, or the current one.
 fn discover(from: &Path) -> PathBuf {
     let is_project = |dir: &&Path| dir.join(".mapout").is_dir() || dir.join(".git").exists();
-    from.ancestors().find(is_project).unwrap_or(from).into()
+    // A dotfiles repository in HOME does not make every folder below it one project.
+    let home = std::env::home_dir();
+    // The current folder comes without links, HOME as the user wrote it.
+    let real = home.as_ref().and_then(|h| h.canonicalize().ok());
+    let is_home = |dir: &Path| [&home, &real].iter().any(|h| h.as_deref() == Some(dir));
+    let below_home = from.ancestors().take_while(|dir| !is_home(dir));
+    below_home
+        .chain(Some(from).filter(|dir| is_home(dir)))
+        .find(is_project)
+        .unwrap_or(from)
+        .into()
 }
 
 /// Indexing a whole disk or home folder is never what was meant.

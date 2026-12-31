@@ -238,7 +238,12 @@ fn ranges_only(
         {
             return Ok(None);
         }
-        paths.push(root.join(path));
+        let file = root.join(path);
+        // It may be relative to a folder that only the full index resolves.
+        if !engine.folder.is_empty() && !file.exists() {
+            return Ok(None);
+        }
+        paths.push(file);
     }
     let listing = crate::walk::list_selected(root, paths)?;
     let mut selected = Engine::for_command(root)?;

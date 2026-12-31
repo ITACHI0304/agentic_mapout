@@ -2,11 +2,15 @@
 
 use crate::Engine;
 use crate::facts::*;
-use crate::find::{Next, choices, lines_of};
-use crate::git::{self, Change, Status};
+use crate::find::{
+    COMPLETE_LINE, COUNTED, FULL, FULL_IF_SMALL, GUESSED_FILES, Next, Subject, choices, each,
+    first_lines, lines_of, share,
+};
+use crate::git::{self, Change, Diff, Status};
 use crate::graph::{Confidence, DefId, Edge, Graph};
 use crate::lang::{extract, is_test_path, language_of};
 use crate::links;
+use crate::mentions::is_checked;
 use crate::query::{Lookup, Symbol, look_up};
 use crate::render::*;
 use anyhow::{Result, anyhow, bail};
@@ -17,33 +21,77 @@ const WALKED: usize = 400;
 /// Longest signature shown when it changed.
 const WIDTH: usize = 160;
 
-/// What one named symbol reaches.
-pub fn of_symbol(engine: &Engine, name: &str, limit: usize) -> Result<String> {
+/// What each of the named symbols reaches, sharing the limit.
+pub fn of_symbols(engine: &Engine, names: &[String], limit: usize) -> Result<String> {
+    each(engine, names, limit, |name, limit| {
+        of_symbol(engine, name, limit)
+    })
+}
+
+fn of_symbol(engine: &Engine, name: &str, limit: usize) -> Result<String> {
     let g = engine.graph();
     let symbols = match look_up(engine, name)? {
         Lookup::File(path) => bail!("{} is a file; name a symbol", shown(&path)),
         Lookup::Inside(symbol) => vec![symbol],
         Lookup::Symbols(symbols) => symbols,
     };
-    if symbols.len() > 1 {
-        return Ok(choices(
-            engine,
-            &symbols,
-            Some(&links::uses(g, &symbols)),
-            limit,
-            Next::Impact,
-        ));
+    if symbols.len() > COUNTED {
+        return Ok(choices(engine, &symbols, None, limit, Next::Impact));
     }
-    let id = symbols[0][0];
+    let uses = links::uses(g, &symbols);
+    let choose = || choices(engine, &symbols, Some(&uses), limit, Next::Impact);
+    if symbols.len() > FULL_IF_SMALL.0 || limit < MIN_LIMIT * symbols.len() {
+        return Ok(choose());
+    }
+    // A few namesakes are each answered, which saves asking again.
+    let subjects = symbols.iter().zip(&uses);
+    let subjects: Vec<(Subject, Reach)> = subjects
+        .map(|(symbol, uses)| {
+            let reach = Reach::new(
+                g,
+                std::slice::from_ref(symbol),
+                vec![uses.clone()],
+                Some(symbol[0].file),
+            );
+            (Subject::new(symbol, uses), reach)
+        })
+        .collect();
+    let answer = |i: usize, limit| of_one(engine, &symbols[i], &subjects[i], limit);
+    if symbols.len() > FULL {
+        // More of them only when nothing has to be cut for it.
+        let whole: Vec<String> = (0..symbols.len()).map(|i| answer(i, limit)).collect();
+        return Ok(
+            match whole.iter().map(|t| tokens(t)).sum::<usize>() <= limit {
+                true => whole.concat(),
+                false => choose(),
+            },
+        );
+    }
+    Ok(share(symbols.len(), limit, answer).concat())
+}
+
+fn of_one(
+    engine: &Engine,
+    symbol: &Symbol,
+    (subject, reach): &(Subject, Reach),
+    limit: usize,
+) -> String {
+    let g = engine.graph();
+    let id = symbol[0];
     let mut page = Page::new(limit);
     page.head(&place(g, id));
-    let reach = Reach::new(g, &symbols, Some(id.file));
-    let mut direct = outside_tests(g, &reach.direct[0]);
+    let all = &reach.direct[0];
+    let mut direct = outside_tests(g, all);
     order(g, &mut direct, Some(id.file));
     match direct.is_empty() {
         true => page.head("no certain uses outside tests"),
         false => page.head(&format!("used {}x:", direct.len())),
     }
+    let is_certain = reach.guesses.is_empty();
+    let for_claim = match is_certain {
+        true => COMPLETE_LINE.min(page.room() / 4),
+        false => 0,
+    };
     let reserve = reach.reserve(&page);
     let left = add_uses(
         &mut page,
@@ -52,16 +100,28 @@ pub fn of_symbol(engine: &Engine, name: &str, limit: usize) -> Result<String> {
         "",
         Detail::Names,
         usize::MAX,
-        reserve,
+        reserve + for_claim,
     );
     note_left(&mut page, left, "use");
-    reach.finish(g, &mut page);
-    if reach.direct[0].is_empty()
-        && let Some(note) = engine.skipped_mentioning(g.name(id))
-    {
-        page.note(note);
-    }
-    Ok(page.finish())
+    // Tests are listed by case, and further down.
+    let scope = match all.len() > direct.len() {
+        true => " outside tests",
+        false => "",
+    };
+    // Uses through an alias are not followed here, so they end the claim.
+    let is_checked = is_checked(g.file(id.file).lang.family());
+    let is_shown = left.0 == 0 && is_certain && is_checked;
+    let has_aliases = is_shown && subject.has_aliases(engine, all);
+    subject.add_completeness(
+        engine,
+        &mut page,
+        all,
+        (is_shown, !has_aliases),
+        scope,
+        reserve,
+    );
+    reach.finish(g, &mut page, 0);
+    page.finish()
 }
 
 /// Uses of the changed symbols, and what lies behind them.
@@ -73,20 +133,22 @@ struct Reach {
     /// Test cases that get to a symbol in one step or two.
     tests: Vec<Edge>,
     /// Uses that only match by name. Nothing is concluded from them.
-    guesses: usize,
+    guesses: Vec<Edge>,
     /// Callers that were not followed because there are too many.
     unfollowed: usize,
 }
 
 impl Reach {
-    fn new(g: &Graph, symbols: &[Symbol], home: Option<u32>) -> Reach {
-        let mut guesses = 0;
-        let mut direct = links::uses(g, symbols);
-        for edges in &mut direct {
-            let all = edges.len();
-            edges.retain(|e| e.confidence == Confidence::Exact);
-            guesses += all - edges.len();
-        }
+    /// `direct` are the uses of each symbol.
+    fn new(g: &Graph, symbols: &[Symbol], mut direct: Vec<Vec<Edge>>, home: Option<u32>) -> Reach {
+        let is_guess = |e: &mut Edge| e.confidence == Confidence::Guess;
+        let mut guesses: Vec<Edge> = direct
+            .iter_mut()
+            .flat_map(|edges| edges.extract_if(.., is_guess).collect::<Vec<_>>())
+            .collect();
+        guesses.sort_unstable_by_key(|e| (e.file, e.line));
+        guesses.dedup_by_key(|e| (e.file, e.line));
+        order(g, &mut guesses, home);
         let targets: FxHashSet<DefId> = symbols.iter().flatten().copied().collect();
         let first: Vec<Edge> = direct.iter().flatten().copied().collect();
         let mut callers: Vec<DefId> = first
@@ -133,7 +195,7 @@ impl Reach {
         page.room() * parts / 4
     }
 
-    fn finish(&self, g: &Graph, page: &mut Page) {
+    fn finish(&self, g: &Graph, page: &mut Page, reserve: usize) {
         let half = |page: &Page| match self.tests.is_empty() {
             true => 0,
             false => page.room() / 2,
@@ -160,8 +222,20 @@ impl Reach {
         if self.unfollowed > 0 {
             page.note(format!("{} callers not followed", self.unfollowed));
         }
-        if self.guesses > 0 {
-            page.note(format!("+{} uncertain", count(self.guesses, "use")));
+        if self.guesses.is_empty() {
+            return;
+        }
+        let label = format!("+{} uncertain", count(self.guesses.len(), "use"));
+        let files = by_file(&self.guesses).count();
+        let places = first_lines(g, &self.guesses, GUESSED_FILES);
+        let room = page.room().saturating_sub(reserve);
+        let missing = page.list(&format!("{label}:"), &places, " ", room);
+        match files - places.len() + missing {
+            0 => {}
+            left if missing == places.len() => {
+                page.note(format!("{label} in {}", count(left, "file")));
+            }
+            left => page.note(format!("+{} with uncertain uses", count(left, "file"))),
         }
     }
 }
@@ -232,7 +306,15 @@ pub fn of_changes(engine: &Engine, base: Option<&str>, limit: usize) -> Result<S
         .map_err(|e| anyhow!("{e:#}; `impact <name>` works without git"))?;
     let mut touched = Vec::new();
     let mut others: Vec<String> = Vec::new();
-    for change in &diff.changes {
+    let modules = diff.modules.iter().map(|(path, diff)| (&**path, diff));
+    let changes = [("", &diff)].into_iter().chain(modules);
+    let changes: Vec<(&str, &Diff, Change)> = changes
+        .flat_map(|(module, diff)| {
+            let changes = diff.changes.iter().cloned();
+            changes.map(move |c| (module, diff, c.inside(module)))
+        })
+        .collect();
+    for (module, diff, change) in &changes {
         // A skipped file still exists. An unavailable new version is not a deletion.
         if change.status != Status::Deleted
             && let Some(reason) = g.file_at(&change.path).and_then(|f| g.file(f).skipped)
@@ -245,7 +327,7 @@ pub fn of_changes(engine: &Engine, base: Option<&str>, limit: usize) -> Result<S
             continue;
         }
         let before = touched.len();
-        compare(engine, change, diff.base.as_deref(), &mut touched);
+        compare(engine, change, module, diff.base.as_deref(), &mut touched);
         if touched.len() == before || change.status == Status::Renamed {
             let path = shown(&change.path);
             others.push(match (&change.old_path, change.status) {
@@ -261,15 +343,27 @@ pub fn of_changes(engine: &Engine, base: Option<&str>, limit: usize) -> Result<S
         (None, None) => "no commits yet, all files are new".to_string(),
     };
     let mut page = Page::new(limit);
-    if diff.changes.is_empty() {
+    let uncompared = diff.uncompared.iter();
+    let uncompared: Vec<String> = uncompared
+        .map(|(path, why)| format!("{} ({why})", shown(path)))
+        .collect();
+    let add_uncompared = |page: &mut Page| {
+        let left = page.list("not compared:", &uncompared, ", ", page.room());
+        if left > 0 {
+            page.note(format!("+{left} not compared"));
+        }
+    };
+    if changes.is_empty() {
         page.head(&format!("{against}: none"));
+        add_uncompared(&mut page);
         return Ok(page.finish());
     }
     page.head(&format!(
         "{against}: {}, {}",
-        count(diff.changes.len(), "file"),
+        count(changes.len(), "file"),
         count(touched.len(), "symbol")
     ));
+    add_uncompared(&mut page);
     touched.sort_by_key(|t| {
         let is_test = t.kind == Kind::Test || is_test_path(&t.path);
         (t.touch.order(), is_test)
@@ -280,7 +374,7 @@ pub fn of_changes(engine: &Engine, base: Option<&str>, limit: usize) -> Result<S
         .iter()
         .map(|t| t.id.map_or_else(Vec::new, |id| g.same_symbol(id)))
         .collect();
-    let reach = Reach::new(g, &symbols, None);
+    let reach = Reach::new(g, &symbols, links::uses(g, &symbols), None);
     let for_added = if added.is_empty() { 0 } else { page.room() / 8 };
     let reserve = reach.reserve(&page) + for_added;
     let mut left = 0;
@@ -298,7 +392,12 @@ pub fn of_changes(engine: &Engine, base: Option<&str>, limit: usize) -> Result<S
     if left > 0 {
         page.note(format!("+{left} added"));
     }
-    reach.finish(g, &mut page);
+    let for_others = if others.is_empty() {
+        0
+    } else {
+        page.room() / 4
+    };
+    reach.finish(g, &mut page, for_others);
     let room = page.room();
     let left = page.list("other files:", &others, ", ", room);
     if left > 0 {
@@ -376,13 +475,20 @@ fn add_short_uses(g: &Graph, page: &mut Page, label: &str, uses: &[Edge], bytes:
 }
 
 /// Finds the symbols that differ in one file.
-fn compare(engine: &Engine, change: &Change, base: Option<&str>, out: &mut Vec<Touched>) {
+fn compare(
+    engine: &Engine,
+    change: &Change,
+    module: &str,
+    base: Option<&str>,
+    out: &mut Vec<Touched>,
+) {
     let g = engine.graph();
     let old_path = change.old_path.as_deref().unwrap_or(&change.path);
     let commit = base.filter(|_| change.status != Status::Added);
     let old = commit.and_then(|commit| {
         let lang = language_of(old_path).filter(|l| *l != Lang::Config)?;
-        let bytes = git::old_file(engine.root(), commit, old_path).ok()?;
+        let inner = old_path.strip_prefix(module)?.trim_start_matches('/');
+        let bytes = git::old_file(&engine.root().join(module), commit, inner).ok()?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         Some((extract(old_path, lang, &bytes), text))
     });

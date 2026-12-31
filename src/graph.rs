@@ -589,6 +589,11 @@ impl Graph {
             None => self.named_in(id.file, 0, name).collect(),
         };
         out.extend(self.other_halves(id));
+        // Rust lets a module share its name with a function.
+        if self.file(id.file).lang == Lang::Rust {
+            let is_module = |d: &Def| d.kind == Kind::Module;
+            out.retain(|o| is_module(self.def(*o)) == is_module(def));
+        }
         if self.file(id.file).lang == Lang::Rust && def.owner.is_some() {
             let is_trait = def.decorated != UNKNOWN;
             let trait_name = is_trait.then(|| self.file(id.file).type_text(def.decorated));

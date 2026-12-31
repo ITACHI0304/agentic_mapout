@@ -7,8 +7,10 @@ use crate::facts::*;
 use crate::graph::{DefId, Edge, Graph};
 use crate::lang::{on_deep_stack, syntax};
 use crate::proof::Proof;
+use crate::render::{place, shown};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use tree_sitter::Node;
 
@@ -36,6 +38,9 @@ pub struct Mentions {
     pub is_checked: bool,
     /// Other names of the symbol that were looked for too.
     pub aliases: Vec<String>,
+    /// Parameters that hold the symbol unless a caller gives something else,
+    /// as "`name` of place". Calls through them do not write its name.
+    pub defaults: Vec<String>,
 }
 
 /// Looks up every line with the symbol's name. Gives nothing when that would
@@ -49,6 +54,12 @@ pub fn account(
     uses: &[Edge],
 ) -> Option<Mentions> {
     on_deep_stack(|| account_here(engine, symbol, listed, uses))
+}
+
+/// Whether claims for a family of languages have been compared with a language
+/// server. For the others a list is never called complete.
+pub(crate) fn is_checked(family: Lang) -> bool {
+    matches!(family, Lang::Python | Lang::JavaScript)
 }
 
 fn account_here(
@@ -98,7 +109,8 @@ fn account_here(
     }
     let mut out = Mentions {
         is_implicit: is_implicit(g, first),
-        is_checked: matches!(family, Lang::Python | Lang::JavaScript),
+        is_checked: is_checked(family),
+        defaults: defaults(engine, first, uses, &aliases)?,
         aliases: aliases.iter().map(|(_, alias)| alias.clone()).collect(),
         ..Mentions::default()
     };
@@ -171,6 +183,103 @@ fn aliases(
     }
     let is_few = out.iter().filter(|(file, _)| file.is_none()).count() <= GLOBAL_ALIASES;
     is_few.then_some(out)
+}
+
+/// Parameters of Python functions with the symbol in their default value.
+/// `None` when there are too many files to look at.
+fn defaults(
+    engine: &Engine,
+    symbol: DefId,
+    uses: &[Edge],
+    aliases: &[(Option<u32>, String)],
+) -> Option<Vec<String>> {
+    let g = engine.graph();
+    let kind = g.def(symbol).kind;
+    if g.file(symbol.file).lang != Lang::Python || !(kind.is_callable() || kind.is_type()) {
+        return Some(Vec::new());
+    }
+    let mut lines: BTreeMap<u32, Vec<&Edge>> = BTreeMap::new();
+    for edge in uses {
+        if matches!(edge.kind, RefKind::Call | RefKind::Value) {
+            lines.entry(edge.file).or_default().push(edge);
+        }
+    }
+    let texts: Option<Vec<(u32, Vec<&Edge>, String)>> = lines
+        .into_par_iter()
+        .map(|(file, edges)| Some((file, edges, engine.current(file)?)))
+        .collect();
+    let mut texts = texts?;
+    for (file, edges, text) in &mut texts {
+        let text: Vec<&str> = text.lines().collect();
+        edges.retain(|e| {
+            let in_signature = e.from.is_some_and(|def| {
+                let def = &g.file(*file).defs[def as usize];
+                def.kind.is_callable() && (def.line..=def.sig_end_line).contains(&e.line)
+            });
+            let line = text.get(e.line as usize - 1);
+            in_signature || line.is_some_and(|l| l.contains("lambda"))
+        });
+    }
+    texts.retain(|(_, edges, _)| !edges.is_empty());
+    if texts.len() > PARSED {
+        return None;
+    }
+    let found = texts.par_iter().map(|(file, edges, text)| {
+        let facts = g.file(*file);
+        let (_, _, tree) = syntax(&facts.path, facts.lang, text);
+        let tree = tree?;
+        let local = aliases.iter().filter(|a| a.0.is_none_or(|f| f == *file));
+        let names = local.map(|a| a.1.as_str()).chain([g.name(symbol)]);
+        let mut spans: Vec<Range<usize>> = names.flat_map(|name| words(name, text)).collect();
+        spans.sort_unstable_by_key(|s| s.start);
+        let mut out = Vec::new();
+        let (mut line, mut at) = (1, 0);
+        for span in spans {
+            line += text[at..span.start].matches('\n').count() as u32;
+            at = span.start;
+            let Some(edge) = edges.iter().find(|e| e.line == line) else {
+                continue;
+            };
+            let path = path_to(tree.root_node(), &span);
+            if let Some((name, is_lambda)) = holding_parameter(&path, text) {
+                let holder = edge.from.filter(|_| !is_lambda);
+                let holder = match holder {
+                    Some(def) => place(g, DefId { file: *file, def }),
+                    None => format!("a lambda {}:{line}", shown(&facts.path)),
+                };
+                out.push(format!("`{name}` of {holder}"));
+            }
+        }
+        out.dedup();
+        Some(out)
+    });
+    let found: Option<Vec<Vec<String>>> = found.collect();
+    Some(found?.concat())
+}
+
+/// The parameter whose default value holds what a name stands for, and whether
+/// it is one of a lambda.
+fn holding_parameter<'t>(path: &[Node], text: &'t str) -> Option<(&'t str, bool)> {
+    let span = path.first()?.byte_range();
+    for (i, outer) in path.iter().enumerate().skip(1) {
+        let is_within = |field: &str| {
+            let part = outer.child_by_field_name(field).map(|n| n.byte_range());
+            part.is_some_and(|p| p.start <= span.start && span.end <= p.end)
+        };
+        match outer.kind() {
+            // Here it is called or asked for something else.
+            "call" if is_within("function") => return None,
+            "attribute" if is_within("object") => return None,
+            "default_parameter" | "typed_default_parameter" => {
+                let name = outer.child_by_field_name("name")?;
+                let is_lambda = path.get(i + 1)?.kind() == "lambda_parameters";
+                return is_within("value").then_some((text.get(name.byte_range())?, is_lambda));
+            }
+            "block" => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a symbol can be used without its name being written, like a
