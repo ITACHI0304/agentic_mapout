@@ -2,11 +2,12 @@
 
 use crate::facts::{Lang, Stamp};
 use crate::lang::language_of;
+use crate::render::shown;
 use crate::secrets::{is_blocked_path, is_env_file};
 use anyhow::{Context, Result};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, WalkBuilder, WalkState};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -58,6 +59,30 @@ pub struct Listing {
     pub env_files: Vec<String>,
     /// Directories that hold at least one listed file.
     pub dirs: Vec<PathBuf>,
+    /// Folders left out because some of their ignore rules cannot be applied.
+    pub closed: Vec<String>,
+}
+
+impl Listing {
+    /// Says which folders were left out, if any.
+    pub fn closed_note(&self) -> Option<String> {
+        let mut names: Vec<String> = self
+            .closed
+            .iter()
+            .take(3)
+            .map(|d| shown(d).into())
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        if self.closed.len() > names.len() {
+            names.push(format!("+{} more", self.closed.len() - names.len()));
+        }
+        let names = names.join(", ");
+        Some(format!(
+            "not indexed: {names} (ignore rules too large or unreadable)"
+        ))
+    }
 }
 
 /// Whether a folder is another checkout of code that the project already has,
@@ -118,19 +143,77 @@ fn relative(root: &Path, file: &Path) -> Option<String> {
     Some(rel.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
-type Rules = Arc<[Arc<Gitignore>]>;
+/// The rules that apply in a folder, nearest first. `None` closes the folder:
+/// some of its rules cannot be applied, and what they hide may be private.
+type Rules = Option<Arc<[Arc<Gitignore>]>>;
+
+/// Most that the ignore rules of one walk may cost, see [`rules_cost`].
+const RULES_BUDGET: usize = 512 << 20;
+/// Lines compiled together. A set of many thousands is refused as too large.
+const RULES_SET: usize = 2000;
+
+/// About how many bytes of memory a set of rules takes once compiled.
+fn rules_cost(text: &str) -> usize {
+    let cost = |line: &str| match line.contains(['*', '?', '[', '{', '\\']) {
+        true => 2048 + 256 * line.len(),
+        false => 2048 + line.len(),
+    };
+    text.lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(cost)
+        .sum()
+}
+
+/// What the ignore rules of a walk cost so far, and the most that those of one
+/// folder may cost.
+struct Budget {
+    folder: usize,
+    left: usize,
+    paid: FxHashSet<PathBuf>,
+    closed: Vec<PathBuf>,
+    is_spent: bool,
+}
+
+impl Budget {
+    /// Whether the rules of a folder can be used. Several threads may ask for
+    /// the same folder, which counts once so that every walk ends the same.
+    fn admit(&mut self, dir: &Path, cost: usize, is_root: bool) -> bool {
+        let is_new = self.paid.insert(dir.to_owned());
+        if cost > RULES_BUDGET || (cost > self.folder && !is_root) {
+            if is_new {
+                self.closed.push(dir.to_owned());
+            }
+            return false;
+        }
+        if is_new {
+            self.is_spent |= cost > self.left;
+            self.left = self.left.saturating_sub(cost);
+        }
+        !self.is_spent
+    }
+
+    fn close(&mut self, dir: &Path) {
+        if !self.closed.iter().any(|d| d == dir) {
+            self.closed.push(dir.to_owned());
+        }
+    }
+}
 
 const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
-fn build_gitignore(dir: &Path, text: &str, case_insensitive: bool) -> Option<Gitignore> {
-    let mut builder = GitignoreBuilder::new(dir);
-    let _ = builder.case_insensitive(case_insensitive);
-    for line in text.lines().take(10_000) {
-        if line.len() <= 4096 {
+/// The rules in a text, the last lines first since those win. `None` if some
+/// cannot be compiled.
+fn build_gitignore(dir: &Path, text: &str, case_insensitive: bool) -> Option<Vec<Gitignore>> {
+    let lines: Vec<&str> = text.lines().collect();
+    let sets = lines.chunks(RULES_SET).rev().map(|lines| {
+        let mut builder = GitignoreBuilder::new(dir);
+        let _ = builder.case_insensitive(case_insensitive);
+        for line in lines {
             let _ = builder.add_line(None, line);
         }
-    }
-    builder.build().ok()
+        builder.build().ok()
+    });
+    sets.collect()
 }
 
 fn read_exclude(gitdir: &Path) -> Option<String> {
@@ -185,17 +268,51 @@ fn exclude_text(root: &Path, dir: &Path) -> Option<String> {
 
 /// The walker's automatic ignore reader follows links, opens pipes and
 /// searches above the root. Compile the same rules from bounded local reads.
-fn ignore_rules(root: &Path, dir: &Path, case_insensitive: bool) -> [Option<Gitignore>; 3] {
-    [".ignore", ".gitignore", ".git/info/exclude"].map(|name| {
-        let text = if name == ".git/info/exclude" {
-            exclude_text(root, dir)?
-        } else {
-            let path = dir.join(name);
-            let relative = path.strip_prefix(root).ok()?.to_str()?;
-            crate::store::read_text(root, relative).ok()?
-        };
-        build_gitignore(dir, &text, case_insensitive)
-    })
+/// `None` if there are rules that cannot be applied.
+fn ignore_rules(
+    root: &Path,
+    dir: &Path,
+    case_insensitive: bool,
+    budget: &Mutex<Budget>,
+) -> Option<Vec<Gitignore>> {
+    let mut texts = Vec::new();
+    let mut is_readable = true;
+    for name in [".ignore", ".gitignore"] {
+        let path = dir.join(name);
+        // Git does not follow a link here either.
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let relative = path.strip_prefix(root).ok().and_then(Path::to_str);
+        match relative.map(|relative| crate::store::read_text(root, relative)) {
+            Some(Ok(text)) => texts.push(text),
+            // Removed since.
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => is_readable = false,
+        }
+    }
+    texts.extend(exclude_text(root, dir));
+    if texts.is_empty() && is_readable {
+        return Some(Vec::new());
+    }
+    let lock = || budget.lock().unwrap_or_else(|e| e.into_inner());
+    let cost = texts.iter().map(|text| rules_cost(text)).sum();
+    if !is_readable {
+        lock().close(dir);
+        return None;
+    }
+    if !lock().admit(dir, cost, dir == root) {
+        return None;
+    }
+    let rules = texts
+        .iter()
+        .map(|text| build_gitignore(dir, text, case_insensitive))
+        .collect::<Option<Vec<_>>>()
+        .map(|sets| sets.into_iter().flatten().collect());
+    if rules.is_none() {
+        lock().close(dir);
+    }
+    rules
 }
 
 fn rules_for(
@@ -203,11 +320,12 @@ fn rules_for(
     base: &Path,
     dir: &Path,
     case_insensitive: bool,
+    budget: &Mutex<Budget>,
 ) -> Rules {
     // Cache the effective rules per directory for this walk only. Most
     // directories add no rules and can share their parent's entire chain.
     let mut missing = Vec::new();
-    let mut inherited = Rules::default();
+    let mut inherited = Some(Arc::default());
     {
         let guard = cache.read().unwrap_or_else(|e| e.into_inner());
         for path in dir.ancestors() {
@@ -222,15 +340,14 @@ fn rules_for(
         }
     }
     for path in missing.into_iter().rev() {
-        let local = ignore_rules(base, path, case_insensitive);
-        if local.iter().any(Option::is_some) {
-            inherited = local
-                .into_iter()
-                .flatten()
-                .map(Arc::new)
-                .chain(inherited.iter().cloned())
-                .collect();
-        }
+        let outer = inherited?;
+        inherited = ignore_rules(base, path, case_insensitive, budget).map(|local| {
+            if local.is_empty() {
+                return outer;
+            }
+            let local = local.into_iter().map(Arc::new);
+            local.chain(outer.iter().cloned()).collect()
+        });
         let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
         inherited = guard.entry(path.to_owned()).or_insert(inherited).clone();
     }
@@ -245,6 +362,20 @@ pub fn list(root: &Path) -> Result<Listing> {
 /// normal ignore handling and link checks at every level of the walk.
 pub(crate) fn list_selected(root: &Path, paths: Vec<PathBuf>) -> Result<Listing> {
     std::fs::read_dir(root).with_context(|| format!("cannot read {}", root.display()))?;
+    // When all rules together cost too much, close the folders with the largest
+    // ones. Which thread comes first must not decide what is indexed.
+    let mut folder = RULES_BUDGET;
+    loop {
+        if let Some(listing) = walk(root, &paths, folder) {
+            return Ok(listing);
+        }
+        folder /= 8;
+    }
+}
+
+/// Lists the files, or `None` if the ignore rules exceed the budget while each
+/// folder may use this much of it.
+fn walk(root: &Path, paths: &[PathBuf], folder: usize) -> Option<Listing> {
     // Keep file discovery local to each worker. Only merge once on exit.
     struct Batch<'a> {
         listing: Listing,
@@ -264,7 +395,16 @@ pub(crate) fn list_selected(root: &Path, paths: Vec<PathBuf>) -> Result<Listing>
         ..Listing::default()
     });
     let base = root.to_path_buf();
+    let paths = paths.to_vec();
     let rules = RwLock::new(FxHashMap::default());
+    let budget = Arc::new(Mutex::new(Budget {
+        folder,
+        left: RULES_BUDGET,
+        paid: FxHashSet::default(),
+        closed: Vec::new(),
+        is_spent: false,
+    }));
+    let shared = budget.clone();
     WalkBuilder::new(root)
         .standard_filters(false)
         .follow_links(false)
@@ -283,7 +423,10 @@ pub(crate) fn list_selected(root: &Path, paths: Vec<PathBuf>) -> Result<Listing>
             let Some(dir) = e.path().parent() else {
                 return false;
             };
-            rules_for(&rules, &base, dir, CASE_INSENSITIVE)
+            let Some(rules) = rules_for(&rules, &base, dir, CASE_INSENSITIVE, &shared) else {
+                return false;
+            };
+            rules
                 .iter()
                 .find_map(|m| {
                     let result = m.matched(e.path(), is_dir);
@@ -305,11 +448,25 @@ pub(crate) fn list_selected(root: &Path, paths: Vec<PathBuf>) -> Result<Listing>
             })
         });
     let mut listing = found.into_inner().unwrap_or_else(|e| e.into_inner());
+    let budget = budget.lock().unwrap_or_else(|e| e.into_inner());
+    if budget.is_spent {
+        return None;
+    }
+    let closed = budget.closed.iter().filter_map(|dir| relative(root, dir));
+    let name = |dir: String| {
+        if dir.is_empty() {
+            "./".into()
+        } else {
+            dir + "/"
+        }
+    };
+    listing.closed = closed.map(name).collect();
+    listing.closed.sort_unstable();
     listing.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     listing.containers.sort_unstable();
     listing.env_files.sort_unstable();
     listing.dirs.sort_unstable();
-    Ok(listing)
+    Some(listing)
 }
 
 fn visit(root: &Path, entry: &DirEntry, found: &mut Listing) {
@@ -428,7 +585,7 @@ mod tests {
         let dir = Path::new("repo");
         let insensitive = build_gitignore(dir, "Build/\n", true).expect("rules");
         let sensitive = build_gitignore(dir, "Build/\n", false).expect("rules");
-        assert!(insensitive.matched(dir.join("build"), true).is_ignore());
-        assert!(sensitive.matched(dir.join("build"), true).is_none());
+        assert!(insensitive[0].matched(dir.join("build"), true).is_ignore());
+        assert!(sensitive[0].matched(dir.join("build"), true).is_none());
     }
 }

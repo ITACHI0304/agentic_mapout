@@ -972,3 +972,46 @@ func main() {
         &[("app/main.go", "Audit{}.Save()")],
     );
 }
+
+#[test]
+fn less_common_extensions_are_read() {
+    let p = project("=== view.pyw\ndef window(): pass\ndef run(): window()\n");
+    for ext in ["c++", "h++", "inl", "tpp", "ixx", "cppm"] {
+        let module = match ext {
+            "ixx" | "cppm" => format!("export module m{ext};\nexport "),
+            _ => String::new(),
+        };
+        let name = ext.replace('+', "x");
+        p.write(
+            &format!("src/{name}.{ext}"),
+            format!("{module}int only_{name}() {{ return 1; }}\nint use_{name}() {{ return only_{name}(); }}\n"),
+        );
+    }
+    p.write("src/cxx_test.c++", "TEST(Cxx, Works) { only_cxx(); }\n");
+    let mut engine = p.engine();
+    let map = engine.map(None, 2000).unwrap();
+    assert!(map.contains("1 Python") && map.contains("7 C/C++"), "{map}");
+    for name in [
+        "window",
+        "only_cxx",
+        "only_hxx",
+        "only_inl",
+        "only_tpp",
+        "only_ixx",
+        "only_cppm",
+    ] {
+        let found = engine
+            .find(
+                name,
+                mapout::FindOptions {
+                    body: false,
+                    guesses: true,
+                    limit: 1000,
+                },
+            )
+            .unwrap();
+        assert!(found.contains("used 1x"), "{name}: {found}");
+    }
+    let pack = engine.find_pack(&["only_cxx".to_string()], 2000).unwrap();
+    assert!(pack.contains("cxx_test.c++"), "{pack}");
+}

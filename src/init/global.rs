@@ -76,7 +76,12 @@ impl Client {
 
     fn detected(&self, home: &Path, path: &Path) -> bool {
         path.exists()
-            || (self.executable == "agy" && home.join(".gemini/antigravity-cli").exists())
+            // The command line, the app and the IDE read the same settings.
+            || (self.executable == "agy"
+                && (home.join(".gemini/antigravity-cli").exists()
+                    || home.join(".gemini/antigravity-ide").exists()
+                    || home.join("Applications/Antigravity.app").is_dir()
+                    || Path::new("/Applications/Antigravity.app").is_dir()))
             || (self.executable == "cursor"
                 && (home.join(".cursor-server").is_dir()
                     || home.join("Applications/Cursor.app").is_dir()
@@ -150,7 +155,10 @@ impl Client {
                 .context("cannot safely remove entry")?;
             (new, "removed")
         } else {
-            if let Some(value) = exists {
+            let is_lazy = |value: &Value| self.executable == "agy" && value.get("tools").is_none();
+            if let Some(value) = exists
+                && (is_off(value) || !is_lazy(value))
+            {
                 return Ok(if is_off(value) {
                     TURNED_OFF
                 } else {
@@ -162,12 +170,23 @@ impl Client {
                 kind: self.kind,
                 root: Root::Session,
             };
-            let added =
-                add(&target, old.as_deref(), None, &server)?.context("cannot insert entry")?;
-            if added.replaced {
-                bail!("preserving existing server")
+            if exists.is_some() {
+                (
+                    Some(with_eager_tools(self.kind, old.as_deref().unwrap_or(""))?),
+                    "updated",
+                )
+            } else {
+                let added =
+                    add(&target, old.as_deref(), None, &server)?.context("cannot insert entry")?;
+                if added.replaced {
+                    bail!("preserving existing server")
+                }
+                let text = match self.executable {
+                    "agy" => with_eager_tools(self.kind, &added.text)?,
+                    _ => added.text,
+                };
+                (Some(text), "added")
             }
-            (Some(added.text), "added")
         };
         apply(
             &Edit {
@@ -181,6 +200,43 @@ impl Client {
         )?;
         Ok(status)
     }
+}
+
+/// Adds the setting that shows the main tools of our entry without a search,
+/// antigravity.google/docs/mcp. The entry has no `tools` yet.
+fn with_eager_tools(kind: Kind, text: &str) -> Result<String> {
+    let body = text.strip_prefix(BOM).unwrap_or(text);
+    let bom = &text[..text.len() - body.len()];
+    let before = parse(kind, body)?;
+    let blanked = blank_comments(body);
+    let span = entry_spans(kind, body)?.into_iter().next();
+    let start = span.context("cannot find the entry")?.start;
+    let open = start + blanked[start..].find('{').context("not an object")?;
+    let (inside, _) = members(&blanked, open);
+    let (first, last) = inside.first().zip(inside.last()).context("empty entry")?;
+    let space = match own_line_indent(body, open, first.start) {
+        Some(indent) => format!("{}{indent}", newline(body)),
+        None => " ".into(),
+    };
+    let tools = crate::mcp::EAGER.map(|tool| format!("\"{tool}\": {{\"eager\": true}}"));
+    let at = last.value.end;
+    let text = format!(
+        "{bom}{},{space}\"tools\": {{{}}}{}",
+        &body[..at],
+        tools.join(", "),
+        &body[at..]
+    );
+    let mut after = parse(kind, text.trim_start_matches(BOM))?;
+    let ours = after
+        .get_mut(servers_key(kind))
+        .and_then(|s| s.get_mut(NAME));
+    let added = ours
+        .and_then(Value::as_object_mut)
+        .and_then(|entry| entry.remove("tools"));
+    if added.is_none() || after != before {
+        bail!("cannot edit this layout safely")
+    }
+    Ok(text)
 }
 
 const TURNED_OFF: &str = "turned off";
@@ -239,7 +295,7 @@ pub fn run(action: Action, dry: bool) -> Result<String> {
     for client in CLIENTS {
         match client.configure(&home, &exe, action, dry) {
             Ok(status) => {
-                if matches!(status, "registered" | "added") {
+                if matches!(status, "registered" | "added" | "updated") {
                     count += 1
                 }
                 off |= status == TURNED_OFF;

@@ -178,8 +178,10 @@ Global setup detects clients by their settings, installation directories or comm
 | Codex | `~/.codex/config.toml` or the configured `CODEX_HOME` |
 | Claude Code | `~/.claude.json` or the configured `CLAUDE_CONFIG_DIR` |
 | Cursor | `~/.cursor/mcp.json` |
-| Antigravity CLI | `~/.gemini/config/mcp_config.json` |
+| Antigravity CLI, app and IDE | `~/.gemini/config/mcp_config.json` |
 | Gemini CLI | `~/.gemini/settings.json` |
+
+Claude Code and Antigravity can hide MCP tools until the agent searches for them. Mapout asks both to show `find` and `impact` from the start: Claude Code through [a mark on the tools](https://code.claude.com/docs/en/mcp), Antigravity through [`eager` in the entry](https://antigravity.google/docs/mcp?tab=cli). `map` and `surface` can still be deferred. Running `mapout init --global` again adds `eager` to an older Antigravity entry, unless you have set `tools` there yourself.
 
 Mapout asks clients that advertise MCP roots for their workspace on the first tool call. A roots-change notification discards the previous workspace. With zero or several different roots, Mapout declines to guess. A client that cannot list its roots leaves the launch folder. Open one local workspace and reconnect. Other clients supply a workspace folder, a Claude project directory or the server's working directory. For working-directory discovery, Mapout looks for the nearest `.git` or `.mapout` below your home folder and otherwise uses the starting folder. Clients that supply no usable folder may require [project-only setup](#project-only).
 
@@ -284,6 +286,21 @@ Only `mapout impact` without a name needs git. Everything else works without it.
 
 For a caller migration, use `--match` when you know the spelling of the old argument. It checks redacted source at call locations outside the displayed definitions. A match applies to the line as a whole, so check which argument it belongs to before editing. Different spacing, continuation lines, uncertain calls and skipped files can hide other uses. Use a scoped search to check those cases. The filter reports when it stops early. Keep secrets out of command arguments, which may appear in shell history.
 
+## Languages
+
+| Language | File extensions |
+|---|---|
+| Python | `py` `pyi` `pyw` |
+| JavaScript | `js` `jsx` `mjs` `cjs` |
+| TypeScript | `ts` `mts` `cts` `tsx` |
+| Rust | `rs` |
+| Go | `go` |
+| Java | `java` |
+| C | `c` `h` |
+| C++ | `cc` `cpp` `cxx` `c++` `hpp` `hh` `hxx` `h++` `ipp` `inl` `tpp` `ixx` `cppm`, and `h` files that look like C++ |
+
+Extensions are matched in lower case. Other files are not indexed, apart from the project settings, container files and names in `.env` files that Mapout reads to link modules and answer `surface`.
+
 ## Certain and possible uses
 
 mapout follows imports, scopes, classes and the types it can work out, so it can tell `store.get()` from `cache.get()`. A use through a second name (`D = Distance`) counts too. When it cannot tell, it says so: those uses are counted apart from the certain ones and marked `?` where they are listed. It does not run a compiler, so code that decides at run time what to call will show up as possible uses, or not at all.
@@ -296,8 +313,10 @@ For Python, JavaScript and TypeScript, `complete list` means that occurrences of
 
 - The global installer writes one executable and user-level MCP settings. Queries store project-specific data in the Git-ignored `.mapout/` directory. Project-only setup writes the files listed by `init`.
 - Key files are never read. From `.env` files only the names are read, never the values.
-- Passwords, tokens and keys that it recognises in code are replaced with `[redacted]` before anything is saved or printed. No pattern catches every secret, so do not rely on this to clean a repository.
-- Files over 1 MB, minified, generated and binary files are not indexed, and answers mention them when it matters.
+- Passwords, tokens and keys that it recognises in code are replaced with `[redacted]` before anything is saved or printed. This is a heuristic. It goes by known token shapes and by names such as `password` or `api_key` next to a value, including fallbacks like `os.environ.get("K") or "..."`.
+- It misses secrets that nothing nearby names. Examples are positional arguments (`connect("host", "admin", "...")`), values passed to a function (`set_password("...")`), neutral variable names and prose in comments. Do not rely on it to clean a repository. Keep secrets out of code.
+- Ignore rules are followed. If the `.gitignore` or `.ignore` file of a folder is over 1 MB, unreadable or too costly to apply together with the others, that folder is left out and answers say so.
+- Files over 1 MB, minified, generated and binary files are not indexed, nor are files too complex to parse within fixed limits. Answers mention them when it matters.
 
 ## Disk and memory
 
@@ -331,6 +350,20 @@ Median warm reference lookups on Apple silicon, compared with 731bd96. Mixed MCP
 Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code. [Native probes and 30-request memory samples](bench/RESULTS.md#native-process-measurements)
 
 ## Results
+
+### Unreleased source (commit 905ce15), one run
+
+Three coding tasks on Django, Hono and LevelDB with Astra 6.3 medium. All nine edits passed the hidden checks. **One run per task and tool cannot rank them**, and the winner changed from project to project.
+
+| Tool | Total tokens | Excluding cached input | Tool calls | Mean time per edit |
+|---|---:|---:|---:|---:|
+| Mapout | 515,273 | 49,875 | 26 | 93.5 s |
+| CodeGraph 1.6.7 | 501,458 | 51,398 | 25 | 92.4 s |
+| Grep or rg | 585,215 | 52,213 | 29 | 98.6 s |
+
+Reference answers and text output were identical to release 0.1.4 on 185 sampled symbols. Mean F1 for certain uses was 1.000 on Django, 0.891 on Hono and 0.820 on LevelDB, judged by pyright, TypeScript and clangd. Recall on Hono was 0.406, so search the text there before a broad change. A build made on the test Mac ran `find` slower than the official 0.1.4 download, and a local build of the 0.1.4 source was equally slow, so compare timings between builds made the same way.
+
+These runs predate the later security and connection changes.
 
 ### Native Mapout with the token brake
 

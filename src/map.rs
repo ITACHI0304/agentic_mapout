@@ -115,9 +115,11 @@ pub fn map(engine: &Engine, path: Option<&str>, limit: usize) -> Result<String> 
         .filter(|(_, f)| f.lang != Lang::Config && is_wanted(f))
         .collect();
     if files.is_empty() {
+        let closed = engine.listing.closed_note();
+        let closed = closed.map_or(String::new(), |note| format!("; {note}"));
         match wanted {
-            Some(path) => bail!("no code in {}", shown(&path)),
-            None => bail!("no code found in {}", engine.root().display()),
+            Some(path) => bail!("no code in {}{closed}", shown(&path)),
+            None => bail!("no code found in {}{closed}", engine.root().display()),
         }
     }
     let ranks = engine.ranks();
@@ -145,6 +147,9 @@ pub fn map(engine: &Engine, path: Option<&str>, limit: usize) -> Result<String> 
     }
     if let Some(skipped) = skipped(&files) {
         page.note(skipped);
+    }
+    if let Some(closed) = engine.listing.closed_note() {
+        page.note(closed);
     }
     Ok(page.finish())
 }

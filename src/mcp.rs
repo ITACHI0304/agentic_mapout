@@ -15,6 +15,9 @@ struct Spec {
     description: &'static str,
     fields: &'static [(&'static str, &'static str)],
 }
+/// Tools that agents should see without searching for them first.
+pub(crate) const EAGER: [&str; 2] = ["find", "impact"];
+
 const SPECS: [Spec; 4] = [
     Spec {
         name: "map",
@@ -60,12 +63,17 @@ impl Spec {
         if self.name == "find" {
             schema["required"] = json!(["name"]);
         }
-        json!({
+        let mut tool = json!({
             "name": self.name,
             "description": self.description,
             "inputSchema": schema,
             "annotations": {"readOnlyHint":true}
-        })
+        });
+        // code.claude.com/docs/en/mcp: keeps the tool out of tool search.
+        if EAGER.contains(&self.name) {
+            tool["_meta"] = json!({"anthropic/alwaysLoad": true});
+        }
+        tool
     }
 
     /// Reads what agents commonly send: nulls for options left out, numbers

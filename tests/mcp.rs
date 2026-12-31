@@ -57,7 +57,7 @@ fn discovery() {
             + init["result"]
                 .get("instructions")
                 .map_or(0, |i| i.to_string().len());
-        assert!(size <= 1500, "{size} bytes");
+        assert!(size <= 1600, "{size} bytes");
         let hints = init["result"]["instructions"].as_str().unwrap();
         for hint in ["current files", "proven", "complete list"] {
             assert!(hints.contains(hint), "{hint}: {hints}");
@@ -67,6 +67,9 @@ fn discovery() {
             let t = &tools[i];
             assert_eq!(t["name"], *name);
             assert_eq!(t["annotations"]["readOnlyHint"], true);
+            let is_eager = ["find", "impact"].contains(name);
+            let eager = json!({"anthropic/alwaysLoad": true});
+            assert_eq!(t.get("_meta"), is_eager.then_some(&eager));
             let s = &t["inputSchema"];
             assert_eq!(s["additionalProperties"], false);
             assert_eq!(

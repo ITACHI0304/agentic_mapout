@@ -706,7 +706,7 @@ fn test_anchors(engine: &Engine, spans: &[Span], page: &mut Page) {
                 add(format!("test_{stem}.c"));
             }
             Lang::Cpp => {
-                for ext in ["cc", "cpp", "cxx"] {
+                for ext in ["cc", "cpp", "cxx", "c++"] {
                     add(format!("{stem}_test.{ext}"));
                 }
             }
@@ -935,7 +935,7 @@ fn compact_spans(
                     && p.file_stem() == Some(test.as_ref())
                     && matches!(
                         p.extension().and_then(|s| s.to_str()),
-                        Some("cc" | "cpp" | "cxx")
+                        Some("cc" | "cpp" | "cxx" | "c++")
                     )
             }) {
                 native_tests.insert(format!("{name}Test"));

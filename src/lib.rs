@@ -407,6 +407,9 @@ impl Engine {
 
     /// Says which files that were not indexed contain a name, if any do.
     fn skipped_mentioning(&self, name: &str) -> Option<String> {
+        if let Some(note) = self.listing.closed_note() {
+            return Some(note);
+        }
         let skipped = self.graph.files.iter().filter(|f| f.skipped.is_some());
         let found: Vec<String> = skipped
             .take(SEARCHED)

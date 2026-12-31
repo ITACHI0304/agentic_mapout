@@ -43,6 +43,17 @@ fn keys() -> Vec<(&'static str, String)> {
         ("hugging", join(&["h", "f_", body])),
         ("ocean", join(&["do", "p_v1_", hex, hex])),
         ("shopify", join(&["shp", "at_", hex])),
+        ("replicate", join(&["r", "8_", body, "abcde"])),
+        ("twilio", join(&["S", "K", hex])),
+        ("supabase", join(&["sb", "p_", hex, "0a1b2c3d"])),
+        (
+            "discord",
+            join(&[
+                "https://discord.com/api/web",
+                "hooks/123456789012345678/",
+                body,
+            ]),
+        ),
     ]
 }
 
@@ -409,6 +420,29 @@ fn every_way_to_write_a_password_is_removed() {
         "redis://:hunter2@cache",
         "Password=hunter2;",
         r#"password = "${DB_PASSWORD:-hunter2}""#,
+        r#"api_key = os.environ.get("K") or "hunter2""#,
+        r#"api_token = load() or "hunter2""#,
+        r#"api_token: str = load(a, b=1) or 'hunter2'"#,
+        r#"secret = cfg.value if cfg else "hunter2""#,
+        r#"secret = "hunter2" if debug else "hunter2""#,
+        "api_key = (\n    os.environ.get(\"K\")\n    or \"hunter2\"\n)",
+        r#"const apiKey = process.env.K || "hunter2";"#,
+        r#"const apiKey = process.env.K || `hunter2`;"#,
+        r#"const apiKey: string = cfg?.key ?? "hunter2";"#,
+        r#"const o = { apiKey: process.env.K || "hunter2" };"#,
+        r#"const secret = isProd ? load() : "hunter2";"#,
+        r#"const secret = env === "prod" ? "hunter2" : 'hunter2';"#,
+        r#"let token = load().unwrap_or("hunter2");"#,
+        r#"AWS_SECRET_ACCESS_KEY_ID2 = "hunter2""#,
+        r#"client_secret_value_prod = "hunter2""#,
+        r#"DJANGO_SECRET_KEY_V2 = "hunter2""#,
+        r#"DB_PASS_PROD_V2 = "hunter2""#,
+        "API_TOKEN = \\\n    \"hunter2\"",
+        "API_TOKEN = load() or \\\n    \"hunter2\"",
+        r#"c = "Server=db;Uid=sa;Pwd = hunter2;""#,
+        r#"c = "Pwd = hunter2; Server = db;""#,
+        r#"q = 'password=' 'hunter2'"#,
+        r#"q = "?user=x&password=" + "hunter2""#,
     ] {
         let out = redact(text);
         assert!(!out.contains(PASSWORD), "{text} -> {out}");
@@ -438,6 +472,13 @@ fn ordinary_code_stays_readable() {
         r#"    md5 = "d41d8cd98f00b204e9800998ecf8427e""#,
         r#"    uuid = "123e4567-e89b-12d3-a456-426614174000""#,
         &format!(r#"    if text.startswith("{marker}"): return 3"#),
+        r#"    token = self.next() or "none""#,
+        r#"    token = first; pwd = other;"#,
+        r#"    found = token or "x" in line"#,
+        r#"    call(token=self.token, mode=mode or "fast")"#,
+        r#"    token = parse(text); kind = "a" if token else "b""#,
+        r#"    secret_id = "projects/one""#,
+        r#"    log("no password given", "token=" + token)"#,
         r#"    return "the end""#,
     ];
     let p = project("");

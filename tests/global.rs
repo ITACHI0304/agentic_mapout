@@ -304,10 +304,90 @@ fn an_entry_that_is_turned_off_is_not_called_registered() {
     for args in [&["doctor"][..], &["init", "--global"]] {
         let report = run(h, args);
         assert_eq!(report.matches("  turned off ").count(), 2, "{report}");
-        assert!(!report.contains("  registered "), "{report}");
+        // Apps installed on this machine are found as well.
+        for agent in ["Codex", "Claude Code"] {
+            let line = report.lines().find(|l| l.ends_with(agent)).unwrap();
+            assert!(!line.contains("registered"), "{report}");
+        }
         assert!(!report.contains("No registered agents"), "{report}");
     }
     let report = run(h, &["remove", "--global"]);
-    assert_eq!(report.matches("  removed ").count(), 2, "{report}");
+    for agent in ["Codex", "Claude Code"] {
+        let line = report.lines().find(|l| l.ends_with(agent)).unwrap();
+        assert!(line.contains("removed"), "{report}");
+    }
     assert!(!fs::read_to_string(&toml).unwrap().contains("mapout"));
+}
+
+#[test]
+fn antigravity_shows_the_main_tools_and_old_entries_are_upgraded() {
+    let home = tempdir().unwrap();
+    let h = home.path();
+    fs::create_dir_all(h.join(".gemini/antigravity-ide")).unwrap();
+    let path = h.join(".gemini/config/mcp_config.json");
+    let read = || -> Value {
+        let text = fs::read_to_string(&path).unwrap();
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap()
+    };
+    let eager = json!({"find": {"eager": true}, "impact": {"eager": true}});
+    run(h, &["init", "--global"]);
+    let fresh = read();
+    let entry = &fresh["mcpServers"]["mapout"];
+    assert_eq!(entry["tools"], eager);
+    let (command, args) = (&entry["command"], &entry["args"]);
+
+    // What an earlier version wrote, and what people make of it.
+    let other = json!({"command": "echo", "env": {"A": "b"}});
+    let old = json!({"command": command, "args": args, "timeout": 9, "disabledTools": ["map"]});
+    let config = json!({"keep": 1, "mcpServers": {"mapout": old, "other": other}});
+    let pretty = serde_json::to_string_pretty(&config).unwrap();
+    for text in [
+        config.to_string(),
+        pretty.replace('\n', "\r\n"),
+        format!("\u{feff}{pretty}"),
+    ] {
+        fs::write(&path, &text).unwrap();
+        assert!(run(h, &["doctor"]).contains("registered"));
+        run(h, &["init", "--global", "--dry-run"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(run(h, &["init", "--global"]).contains("updated"));
+        let mut wanted = config.clone();
+        wanted["mcpServers"]["mapout"]["tools"] = eager.clone();
+        assert_eq!(read(), wanted);
+        let after = fs::read_to_string(&path).unwrap();
+        assert_eq!(after.starts_with('\u{feff}'), text.starts_with('\u{feff}'));
+        assert!(!run(h, &["init", "--global"]).contains("updated"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+        run(h, &["remove", "--global"]);
+        assert_eq!(read(), json!({"keep": 1, "mcpServers": {"other": other}}));
+    }
+
+    // A choice that the user made about tools is theirs.
+    let mut chosen = config.clone();
+    chosen["mcpServers"]["mapout"]["tools"] = json!({"find": {"eager": false}});
+    fs::write(&path, chosen.to_string()).unwrap();
+    run(h, &["init", "--global"]);
+    assert_eq!(read(), chosen);
+
+    // Other clients do not have this setting.
+    fs::write(h.join(".claude.json"), "{}").unwrap();
+    run(h, &["init", "--global"]);
+    let text = fs::read_to_string(h.join(".claude.json")).unwrap();
+    assert!(text.contains("mapout") && !text.contains("eager"), "{text}");
+}
+
+#[test]
+fn antigravity_is_found_by_any_of_its_folders() {
+    for folder in [
+        ".gemini/antigravity",
+        ".gemini/antigravity-cli",
+        ".gemini/antigravity-ide",
+        "Applications/Antigravity.app",
+    ] {
+        let home = tempdir().unwrap();
+        fs::create_dir_all(home.path().join(folder)).unwrap();
+        run(home.path(), &["init", "--global"]);
+        let config = home.path().join(".gemini/config/mcp_config.json");
+        assert!(config.exists(), "{folder}");
+    }
 }

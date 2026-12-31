@@ -74,7 +74,7 @@ fn regex(pattern: &str) -> Regex {
 /// Cheap test that lets most text skip the full patterns.
 static HINT: LazyLock<Regex> = LazyLock::new(|| {
     regex(
-        r#"(?i)passw|passphrase|pwd|(?:\b|_)pw\b|fromhex|unhexlify|a2b_hex|secret|token|(?:\b|_|[a-z])pass(?:_?[a-z]{2,11}|_?[0-9]{1,3})?["'`]?\s*[:=,)\]\[{]|_pass\b|\bbasic +|api_?-?key|access_?-?key|account_?-?key|private_?-?key|encryption_?-?key|signing_?-?key|credential|auth|bearer|://|-----BEGIN|AKIA|ASIA|ABIA|ACCA|gh[pousr]_|github_pat_|glpat-|sk-|xox|xapp-|AIza|ya29\.|GOCSPX|[rsp]k_(?:live|test)|whsec|eyJ|npm_|pypi-|SG\.|hf_|dop_v1|shp(?:at|ss|ca)_"#,
+        r#"(?i)passw|passphrase|pwd|(?:\b|_)pw\b|fromhex|unhexlify|a2b_hex|secret|token|(?:\b|_|[a-z])pass(?:_?[a-z]{2,11}|_?v?[0-9]{1,3}){0,3}["'`]?\s*[:=,)\]\[{]|_pass\b|\bbasic +|api_?-?key|access_?-?key|account_?-?key|private_?-?key|encryption_?-?key|signing_?-?key|credential|auth|bearer|://|-----BEGIN|AKIA|ASIA|ABIA|ACCA|gh[pousr]_|github_pat_|glpat-|sk-|xox|xapp-|AIza|ya29\.|GOCSPX|[rsp]k_(?:live|test)|whsec|eyJ|npm_|pypi-|SG\.|hf_|dop_v1|shp(?:at|ss|ca)_|r8_|sbp_|\bSK[0-9a-f]{32}|/webhooks/"#,
     )
 });
 
@@ -102,6 +102,8 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?",
         r"|\bnpm_[A-Za-z0-9]{30,}|\bpypi-[A-Za-z0-9_-]{30,}|\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}",
         r"|\bhf_[A-Za-z0-9]{24,}|\bdop_v1_[a-f0-9]{32,}|\bshp(?:at|ss|ca)_[a-fA-F0-9]{24,}",
+        r"|\br8_[A-Za-z0-9]{30,}|\bSK[0-9a-f]{32}\b|\bsbp_[a-f0-9]{32,}",
+        r"|\bdiscord(?:app)?\.com/api/(?:v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+",
     ))
 });
 
@@ -130,16 +132,19 @@ const SECRET_NAME: &str = concat!(
     r"(?:password|passwd|passphrase|passwort|pwd|secret|token|credential",
     r"|(?:\b|_)pass|(?-i:[a-z]Pass)",
     r"|(?:api|access|secret|private|encryption|signing|auth|account|shared_?-?access)_?-?key)",
-    r"(?:s|[_-]?(?:base|prod|production|dev|development|staging|stage|live|old|new|default|fallback|value|[0-9]{1,3}))?",
+    r"(?:s|(?:[_-]?(?:base|prod|production|dev|development|staging|stage|live|old|new|default|fallback|value|id[0-9]{1,3}|v?[0-9]{1,3})){1,3})?",
 );
 
 const LITERAL: &str = r##"(?:[A-Za-z]{0,3}|\$?@|@\$)#{0,3}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)#{0,3}"##;
+
+/// Space between the parts of a statement, also over a continued line.
+const GAP: &str = r"(?:\s|\\\r?\n)*";
 
 /// A quoted literal given to something with a secret name, directly or through
 /// one or two calls such as `String::from("...")` or `getenv("NAME", "...")`.
 static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
-        r#"(?i)(?P<name>{SECRET_NAME})(?P<head>(?P<quote>["'`])?\]?\)?(?:\s*\[\s*\w*\s*\])?(?:\s*\??:\s*[\w.:<>&\[\]|'* ]{{1,60}}?)?\s*(?P<link>[!=:?]?={{1,3}}|=>|:|,|\{{)\s*)(?:(?P<call>\(\s*|(?:[\w.:]+!?\(\s*){{1,2}})(?P<first>(?:{LITERAL}\s*,\s*)?(?:\w+\s*=\s*)?))?(?P<value>{LITERAL}(?:\s*\+?\s*{LITERAL})*)(?P<after>\s*:)?"#
+        r#"(?i)(?P<name>{SECRET_NAME})(?P<head>(?P<quote>["'`])?\]?\)?(?:\s*\[\s*\w*\s*\])?(?:\s*\??:\s*[\w.:<>&\[\]|'* ]{{1,60}}?)?\s*(?P<link>[!=:?]?={{1,3}}|=>|:|,|\{{){GAP})(?:(?P<call>\(\s*|(?:[\w.:]+!?\(\s*){{1,2}})(?P<first>(?:{LITERAL}\s*,\s*)?(?:\w+\s*=\s*)?))?(?P<value>{LITERAL}(?:{GAP}\+?{GAP}{LITERAL})*)(?P<after>\s*:)?"#
     ))
 });
 
@@ -160,6 +165,39 @@ static DEFINED: LazyLock<Regex> = LazyLock::new(|| {
 static FALLBACK: LazyLock<Regex> = LazyLock::new(|| {
     regex(&format!(
         r#"(?i)((?:{SECRET_NAME}|(?:\b|_)pw)["'`]?(?:\s*,\s*None)?\s*[\])]{{0,2}}\s*(?:\?\?|\|\||\bor\b)=?\s*|{SECRET_NAME}["'`]\s*\)[\w.()]{{0,20}}\.(?:unwrap_or|or_default|orElse)\(\s*|{SECRET_NAME}["'`][^\n"'`()]{{0,80}}\bdefault\s*=\s*)({LITERAL})(\s*(?:in|not in|==|!=)\b)?"#
+    ))
+});
+
+/// Part of an expression on one line, without a comma or `=` outside brackets.
+const OPERAND: &str = r#"(?:[^\s"'`,;=(){}\[\]?:]|[ \t]|\?\.|::|\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\)|\[[^\[\]\n]*\]|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')"#;
+
+/// The other value of an expression given to a secret name:
+/// `api_key = load() or "x"`, `secret = cfg.value if cfg else "x"`.
+static OTHERWISE: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)((?P<name>{SECRET_NAME})["'`]?\]?(?:\s*:\s*[\w.:<>&\[\]|'* ]{{1,60}}?)?(?:\s*:?=|\s*:){GAP}(?:\(\s*)?{OPERAND}+?(?:{GAP}(?:\?\?|\|\||\bor\b|\belse\b)|\.(?:unwrap_or|or_default|orElse|getOrElse)\(){GAP})({LITERAL})(\s*(?:in|not in|==|!=)\b)?"#
+    ))
+});
+
+/// Both values of `secret = test ? "x" : "y"`.
+static TERNARY: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)((?P<name>{SECRET_NAME})["'`]?\]?(?:\s*:\s*[\w.:<>&\[\]|'* ]{{1,60}}?)?\s*[:=]\s*(?:\(\s*)?(?:{OPERAND}|[!=]==?)+?\s*\?\s*)(?:(?P<then>{LITERAL})|(?P<kept>{OPERAND}+?))(?P<colon>\s*:\s*)(?P<other>{LITERAL})?"#
+    ))
+});
+
+/// `"Uid=sa;Pwd = value;"`. Spaces around `=` need the rest of a connection
+/// string as proof, since `token = next;` is also code.
+static CONNECTION: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)(["'](?:\w[\w .-]*=[^"'`;\n]*;[ \t]*)*\w*{SECRET_NAME}[ \t]*=[ \t]*)([^\s"'`;][^"'`;\n]*)(;)"#
+    ))
+});
+
+/// A value joined to text that ends in its name, `"password=" + "x"`.
+static JOINED: LazyLock<Regex> = LazyLock::new(|| {
+    regex(&format!(
+        r#"(?i)(["'`][?&]?[\w./:&=?-]*{SECRET_NAME}=["'`]{GAP}\+?{GAP})({LITERAL})"#
     ))
 });
 
@@ -373,18 +411,48 @@ pub fn redact(text: &str) -> Cow<'_, str> {
     redact_named(out)
 }
 
+/// Whether the literal used when a credential is missing can stay readable.
+fn is_plain_default(literal: &str) -> bool {
+    let value = unquoted(literal);
+    DESCRIPTIONS.contains(&value.to_lowercase().as_str()) || is_placeholder(value)
+}
+
 fn redact_named(mut out: Cow<'_, str>) -> Cow<'_, str> {
+    let may_choose = out.contains('?');
     let mut apply = |re: &Regex, replace: &dyn Fn(&Captures, &str) -> Option<String>| {
         if let Some(new) = replace_with(re, &out, replace) {
             out = Cow::Owned(new);
         }
     };
     apply(&FALLBACK, &|c, _| {
-        let value = unquoted(&c[2]);
-        let is_word = DESCRIPTIONS.contains(&value.to_lowercase().as_str());
         // `token or "x" in line` is a test.
         let is_test = c.get(3).is_some();
-        (!is_word && !is_test && !is_placeholder(value)).then(|| format!("{}\"{MARK}\"", &c[1]))
+        (!is_test && !is_plain_default(&c[2])).then(|| format!("{}\"{MARK}\"", &c[1]))
+    });
+    apply(&OTHERWISE, &|c, _| {
+        let is_test = c.get(4).is_some();
+        (!is_test && !is_plain_default(&c[3])).then(|| format!("{}\"{MARK}\"", &c[1]))
+    });
+    if may_choose {
+        apply(&TERNARY, &|c, _| {
+            let group = |name| c.name(name).map_or("", |m| m.as_str());
+            let hidden = |name| {
+                let literal = group(name);
+                match literal.is_empty() || is_plain_default(literal) {
+                    true => literal.to_string(),
+                    false => format!("\"{MARK}\""),
+                }
+            };
+            let (then, other) = (hidden("then"), hidden("other"));
+            let is_same = then == group("then") && other == group("other");
+            (!is_same).then(|| format!("{}{then}{}{}{other}", &c[1], group("kept"), &c["colon"]))
+        });
+    }
+    apply(&CONNECTION, &|c, _| {
+        (!is_placeholder(c[2].trim())).then(|| format!("{}{MARK}{}", &c[1], &c[3]))
+    });
+    apply(&JOINED, &|c, _| {
+        (!is_plain_default(&c[2])).then(|| format!("{}\"{MARK}\"", &c[1]))
     });
     apply(&YAML_VALUE, &|c, _| {
         // `token: Sha256` and `key: ed25519.PrivateKey` name a type.

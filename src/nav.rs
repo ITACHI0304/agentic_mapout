@@ -162,6 +162,9 @@ pub fn find(
             page.head(&format!("no exact definition: {n}"))
         }
     }
+    if let Some(closed) = listing.closed_note() {
+        page.note(closed);
+    }
     if printed < hits.len() {
         page.note(format!("+{} definitions", hits.len() - printed))
     }

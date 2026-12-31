@@ -28,6 +28,11 @@ const SHALLOW_DEPTH: u32 = 100;
 const STACK: usize = 64 << 20;
 const MAX_THREADS: usize = 16;
 const MAX_NODES: usize = 2_500_000;
+/// Bytes that may be read to parse one file. Some grammars look past every
+/// comment for the next statement, which takes the square of a file's size. A
+/// count, unlike a time limit, gives the same result on every machine.
+const MAX_READ: usize = 512 << 20;
+const CHUNK: usize = 1024;
 const MAX_SIGNATURE: usize = 240;
 const MAX_SIGN_RAW: usize = 4096;
 pub(crate) const MAX_UNION: usize = 8;
@@ -51,14 +56,15 @@ pub fn language_of(path: &str) -> Option<Lang> {
     }
     Some(match name.rsplit_once('.')?.1 {
         "rs" => Lang::Rust,
-        "py" | "pyi" => Lang::Python,
+        "py" | "pyi" | "pyw" => Lang::Python,
         "js" | "jsx" | "mjs" | "cjs" => Lang::JavaScript,
         "ts" | "mts" | "cts" => Lang::TypeScript,
         "tsx" => Lang::Tsx,
         "go" => Lang::Go,
         "java" => Lang::Java,
         "c" | "h" => Lang::C,
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" | "ipp" => Lang::Cpp,
+        "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "h++" | "ipp" | "inl" | "tpp"
+        | "ixx" | "cppm" => Lang::Cpp,
         _ => return None,
     })
 }
@@ -96,17 +102,28 @@ pub(crate) fn parse(lang: Lang, text: &str, range: Option<Range>) -> Option<Tree
         // offset may stop advancing. A cancelled parser must not resume on
         // the next file handled by this worker.
         let mut remaining = 200_000_u32;
+        let read = Cell::new(0);
         let mut progress = |_: &tree_sitter::ParseState| {
             remaining -= 1;
-            if remaining == 0 {
+            if remaining == 0 || read.get() > MAX_READ {
                 std::ops::ControlFlow::Break(())
             } else {
                 std::ops::ControlFlow::Continue(())
             }
         };
+        let mut next = 0;
         let options = tree_sitter::ParseOptions::new().progress_callback(&mut progress);
         let tree = parser.parse_with_options(
-            &mut |i, _| text.as_bytes().get(i..).unwrap_or_default(),
+            &mut |i, _| {
+                let rest = text.as_bytes().get(i..).unwrap_or_default();
+                // Going on from the last chunk means that it was read whole.
+                // Jumps back by a token are common and cost next to nothing.
+                if i == next {
+                    read.set(read.get() + CHUNK);
+                }
+                next = i + CHUNK;
+                &rest[..rest.len().min(CHUNK)]
+            },
             None,
             Some(options),
         );

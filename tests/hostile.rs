@@ -354,3 +354,84 @@ fn ignore_precedence_and_gitdir_exclude() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// Rules that are slow to compile, different for each `n`.
+fn costly_rules(n: usize, lines: usize) -> String {
+    (0..lines)
+        .map(|i| format!("a{n}b{i}{}\n", "*?[a-z]".repeat(500)))
+        .collect()
+}
+
+#[test]
+fn too_many_ignore_rules_close_folders_instead_of_opening_them() -> anyhow::Result<()> {
+    let p = project("=== .gitignore\nroot_private.py\n=== root_private.py\nx=1\n");
+    p.write("ok/.gitignore", "private.py\n");
+    p.write("ok/private.py", "x=1");
+    p.write("ok/app.py", "def shared(): pass\n");
+    for n in 0..7 {
+        p.write(
+            &format!("big{n:02}/.gitignore"),
+            format!("private.py\n{}", costly_rules(n, 200)),
+        );
+        for name in ["private.py", "sub/app.py", "app.py"] {
+            p.write(&format!("big{n:02}/{name}"), "def hidden(): pass\n");
+        }
+    }
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let mut e = p.engine();
+        e.refresh()?;
+        let files: Vec<String> = e.files().iter().map(|f| f.path.clone()).collect();
+        assert_eq!(files, ["ok/app.py"]);
+        let map = e.map(None, 2000)?;
+        assert!(map.contains("not indexed: big00/, big01/"), "{map}");
+        let found = e.find(
+            "shared",
+            mapout::FindOptions {
+                body: false,
+                guesses: false,
+                limit: 2000,
+            },
+        )?;
+        assert!(found.contains("not indexed: big00/"), "{found}");
+        assert!(!found.contains("complete list"), "{found}");
+        seen.push(map);
+    }
+    assert!(seen.iter().all(|map| *map == seen[0]));
+    Ok(())
+}
+
+#[test]
+fn unusable_ignore_rules_close_only_their_folder() -> anyhow::Result<()> {
+    let p = project("=== a.py\nx=1\n=== sub/b.py\nx=1\n");
+    // Over the size that is read.
+    p.write("sub/.gitignore", "c.py\n".repeat(250_000));
+    // Long, but fine. Later lines win over earlier ones.
+    let names: String = (0..40_000).map(|i| format!("/y{i}\n")).collect();
+    let long = "x".repeat(5000);
+    p.write(
+        "long/.gitignore",
+        format!("e.py\n{names}{long}\nd.py\n!e.py\n"),
+    );
+    p.write("long/d.py", "x=1");
+    p.write("long/e.py", "x=1");
+    let mut e = p.engine();
+    e.refresh()?;
+    let files: Vec<&str> = e.files().iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(files, ["a.py", "long/e.py"]);
+    assert!(e.map(None, 500)?.contains("not indexed: sub/"));
+    Ok(())
+}
+
+#[test]
+fn rereading_the_same_comments_is_bounded() {
+    let line = "    # hello world hello world hello world hello world\n";
+    let source = |size: usize| format!("def g():\n{}    pass\n", line.repeat(size / line.len()));
+    for (size, skipped) in [
+        (100_000, None),
+        (900_000, Some(mapout::facts::Skip::Complex)),
+    ] {
+        let facts = extract("a.py", mapout::facts::Lang::Python, source(size).as_bytes());
+        assert_eq!(facts.skipped, skipped, "{size}");
+    }
+}
