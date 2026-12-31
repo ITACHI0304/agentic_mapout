@@ -187,6 +187,10 @@ Mapout asks clients that advertise MCP roots for their workspace on the first to
 
 Each project stores its own index and read history under `.mapout/`. Source returned to an agent is subject to that agent's data-handling settings.
 
+### Mapout and text search
+
+Mapout does not switch between itself and grep, and it cannot see or limit what grep prints. It tells agents to try `find` and `impact` before grep, and the agent chooses each time. The [token brake](#token-brake) caps Mapout's own output only. Use text search for literal strings, documentation and unindexed files.
+
 ### Pick a starting point
 
 | Task | First request | Follow-up |
@@ -223,9 +227,11 @@ mapout find --session cache-review-47 util/cache.cc:150-190
 mapout impact LRUCache.TotalCharge
 ```
 
-Starting in 0.1.2, add `--session ID` to `--pack` to track the definition lines delivered by the pack. Sample imports, tests and call hints can recur. For explicit ranges, use the same ID without `--pack`. Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files. The examples below abbreviate the executable path as `mapout`.
+Add `--session ID` to `--pack` to track the definition lines delivered by the pack. Sample imports, tests and call hints can recur. For explicit ranges, use the same ID without `--pack`. Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files.
 
-**Token brake (v0.1.3+)** · Run `mapout --version` to check your installation. Start each edit with one batched read and reuse its ID only for missing evidence.
+#### Token brake
+
+Start each edit with one batched read and reuse its ID only for missing evidence.
 
 ```sh
 mapout find --pack --session fix-42 --brake 3000 Store.get Store.save
@@ -248,6 +254,11 @@ When fewer than 50 estimated tokens remain, the next read returns a short stop m
 | `mapout impact` | what your uncommitted changes touch: callers, their callers, and tests |
 | `mapout impact <name>...` | the same for symbols you name, and where uncertain uses are |
 | `mapout surface` | ports, HTTP routes and names of environment variables |
+| `mapout init`, `mapout remove` | set up or undo agent settings for this project, or for your user with `--global`; `--dry-run` previews |
+| `mapout doctor` | which agents are registered and where the program is |
+| `mapout mcp` | serves the four queries as MCP tools |
+
+Every command takes `--root DIR`. The default is the nearest folder upwards with `.mapout` or `.git`.
 
 Names can be written as `get`, `Store.get`, `src/store.py:get` or `src/store.py:28`. In a terminal, paths can also be relative to the current subfolder; a path that exists from the project root means that one. Rust paths can start with a crate of the project, as in `my_crate::style::paint`.
 
@@ -279,8 +290,6 @@ Useful options:
 - `impact --base main`: compare with where your branch left `main`.
 
 For a change across several definitions, try `mapout find --edit save load File.close`. An unqualified name includes matching overrides, overloads and unrelated definitions of the same name. Qualify a name or give a file and line to narrow the results. Overlapping source appears once. The default budget is 1,500 estimated tokens across up to 32 names and 32 source blocks. The answer marks omitted source. Use regular `find` to inspect references. The edit view is read-only and cannot be combined with `--body`, `--guesses` or `--json`.
-
-Agents get the same four commands as MCP tools from `mapout mcp`.
 
 Only `mapout impact` without a name needs git. Everything else works without it. Submodules are compared with the commit that the project records for them. Files that cannot be read and submodules that cannot be compared are listed as `not compared`. Worktrees that Git linked inside the project are left out of the index, as they repeat its code.
 
@@ -320,7 +329,7 @@ For Python, JavaScript and TypeScript, `complete list` means that occurrences of
 
 ## Disk and memory
 
-The installer downloads only your platform’s archive. For reference, the unpacked v0.1.2 executable was approximately **15–16.3 MB**. The index size depends on the repository. The session cache keeps the last 512 records across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers, counters and fingerprints, without source text, paths or raw session IDs.
+The installer downloads only your platform’s archive. For reference, the unpacked executable of an earlier release (0.1.2) was approximately **15–16.3 MB**. The index size depends on the repository. The session cache keeps the last 512 records across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers, counters and fingerprints, without source text, paths or raw session IDs.
 
 | Project | Index on disk | Initial indexing peak RAM | Warm CLI peak RAM | MCP RAM after 21 queries |
 |---|---:|---:|---:|---:|
@@ -338,7 +347,7 @@ Between MCP requests, mapout keeps up to 32 MiB of decoded page sequences and bu
 
 ### Larger repositories
 
-Median warm reference lookups on Apple silicon, compared with 731bd96. Mixed MCP covers six requests in one process.
+Median warm reference lookups on Apple silicon, measured on an earlier build and compared with 731bd96. Mixed MCP covers six requests in one process.
 
 | Project | References peak | References time | Mixed MCP peak | Mixed MCP time |
 |---|---:|---:|---:|---:|
@@ -365,7 +374,7 @@ Reference answers and text output were identical to release 0.1.4 on 185 sampled
 
 These runs predate the later security and connection changes.
 
-### Native Mapout with the token brake
+### Token brake on eight coding tasks, earlier release
 
 Across two fresh Astra 6.3 medium rounds on eight coding tasks, Mapout used **21.8% fewer total tokens than CodeGraph and 12.1% fewer than grep**. It used fewer tokens overall in both rounds. Grep used the fewest tokens on Rust and C when combining rounds.
 
@@ -381,131 +390,18 @@ Each Mapout agent batched its targets in one packed query with a 3,000-token ses
 
 ### How much context does a shared session save?
 
-On main, a [replay of 32 serial packed reads](bench/agent/brake-replay.csv) compared session history alone against the same reads with the brake enabled. Output fell from **54,591 to 51,224 bytes** (6.2%). Six repositories had repeated hints. The other two had one read each. The cap was set high enough to avoid truncation. Every nonblank line from the control appeared in the current or an earlier response.
-
-A [separate check](bench/agent/brake-overlap.csv) forced an early stop at 50 estimated tokens, then raised the cap and verified coverage of a 20-line range in each repository. Reproduce both checks from the project root using clean pinned checkouts under `$REPOS` and a release build from main.
+In a [replay of 32 serial packed reads](bench/agent/brake-replay.csv), turning the brake on cut output from **54,591 to 51,224 bytes** (6.2%) compared with session history alone, and every nonblank line still appeared. This measures CLI output, not model tokens. Reproduce it with clean pinned checkouts under `$REPOS` and a release build:
 
 ```sh
 python3.13 bench/agent/brake_replay.py "$REPOS" target/release/mapout
 python3.13 bench/agent/session_overlap.py "$REPOS" target/release/mapout --brake
 ```
 
-In 0.1.2 we tested a packed definition followed by a deliberately overlapping 20-line request in each of eight repositories. Across all eight, the follow-ups returned **1,456 bytes instead of 5,502** when they shared a session. Combined output fell **15.0%** including the initial reads. The first responses were identical, and every requested nonblank line appeared in the combined responses. This measures CLI output volume. Actual model token savings depend on how the agent reads code.
+### Older studies
 
-[Reproduce the overlap checks](bench/agent/session_overlap.py) · [Per-repository output sizes](bench/agent/session-overlap.csv)
+Earlier releases were also measured on eight languages, multi-file edits, navigation questions and memory use. Mapout did not win all of them: grep used fewer total tokens on several tasks. For a known identifier and a short answer, try grep first. Exact references can miss callers, so search the text before a broad migration.
 
-### Eight-language native benchmark (0.1.0)
-
-We used the Mapout 0.1.0 executable and ran two fresh Astra 6.3 medium rounds on ripgrep, RocksDB, CPython, VS Code, React, Redis, Go and Lucene. Every tool passed all 16 focused edit checks.
-
-| Tool | Total tokens | Excluding cached input | Tool calls | Mean time per edit |
-|---|---:|---:|---:|---:|
-| Mapout 0.1.0 | 1,249,247 | 171,903 | 75 | 72.55 s |
-| CodeGraph 1.6.7 | 1,362,549 | 195,716 | 76 | 76.48 s |
-| Grep or rg | 1,241,668 | 195,522 | 69 | 73.78 s |
-
-Mapout used **8.3% fewer total tokens than CodeGraph and 0.6% more than grep**. Excluding cached input, Mapout used about 12% fewer tokens than either alternative. Grep beat Mapout on total tokens for Python, TypeScript, C and Java. One task per language and two runs per tool give a limited picture of performance.
-
-**What changed in 0.1.1.** Navigation now finds the tested Flow function in React. The VS Code interface lookup with `find --pack` used 439 MiB peak RAM, down from 803 MiB. Across the eight large-file probes, median warm `find --nav` time fell from 27.8 to 22.0 ms. Path-scoped git grep took 11.1 ms and CodeGraph node took 92.9 ms. Both received the file path. Mapout searched by symbol alone. Some packed queries slowed down, including RocksDB. These are native CLI measurements. Agent token totals above apply to 0.1.0.
-
-[Per-language results, memory measurements, methodology and raw data](bench/RESULTS.md#native-cli-across-eight-languages)
-
-<details>
-<summary>Earlier coding trials and multi-file edits</summary>
-
-**Go and Java speed tests.** In three fresh Astra 6.3 medium rounds on Go diff and Lucene BitUtil, Mapout used **11.9% fewer total tokens than grep and 12.6% fewer than CodeGraph**. All 18 edits passed the focused checks. The mean times were close, and CodeGraph was fastest on Java.
-
-| Tool | Total tokens | Without cached input | Calls | Mean elapsed |
-|---|---:|---:|---:|---:|
-| Mapout | 367,435 | 54,310 | 22 | 63.06 s |
-| Grep and rg | 417,015 | 61,525 | 24 | 65.42 s |
-| CodeGraph | 420,214 | 61,608 | 24 | 63.96 s |
-
-Median warm lookups fell from 80.6 to 77.8 ms on Go and 48.3 to 44.5 ms on Lucene. We rebuilt indexes inside each Mapout checkout before timing. The earlier setup could trigger a rebuild during a session, so the agent times across studies are not directly comparable. Mapout used more total tokens than in the earlier study. [Both fresh sets, raw measurements and limitations](bench/RESULTS.md#go-and-java-speed-tests)
-
-**Earlier Go and Java follow-up.** On the Go diff and Lucene bit operations tasks, Mapout used **14.6% fewer total tokens than grep and 21.4% fewer than CodeGraph** across three fresh Astra 6.3 medium rounds. All 18 edits passed the focused checks. The revised pack reduced Mapout’s average calls from 4.25 to 3.33 compared with two earlier validation rounds.
-
-| After · 6 sessions per tool | Total tokens | Without cached input | Calls | Mean elapsed |
-|---|---:|---:|---:|---:|
-| Mapout | 334,919 | 52,589 | 20 | 66.86 s |
-| Grep and rg | 392,075 | 62,684 | 22 | 66.21 s |
-| CodeGraph | 425,946 | 66,681 | 23 | 67.94 s |
-
-Mapout won on total tokens in five of six task comparisons against both controls. Mean completion times were close. CodeGraph was fastest on Java. These results cover one task per language with prebuilt indexes. [Before and after, timings and raw data](bench/RESULTS.md#go-and-java-follow-up)
-
-**JavaScript, C, Go and Java.** Three fresh Astra 6.3 medium rounds per task produced 36 edits across React, Redis, Go and Lucene. Every edit passed focused checks. Mapout used 5.0% fewer total tokens than grep and 1.6% more than CodeGraph. It used the fewest tokens after subtracting cached input and averaged about two seconds longer per session.
-
-| Tool | Total tokens | Without cached input | Calls | Mean elapsed | Checks passed |
-|---|---:|---:|---:|---:|---:|
-| Mapout | 982,447 | 112,433 | 63 | 67.67 s | 12/12 |
-| Grep and rg | 1,034,478 | 120,982 | 63 | 66.06 s | 12/12 |
-| CodeGraph | 967,039 | 132,504 | 55 | 65.76 s | 12/12 |
-
-Mapout used the fewest total tokens on React and Redis. Grep led on Go and CodeGraph on Lucene. All three tools had Java setup trouble in round one. A later Java pack change cut the measured lookup from 7,658 to 2,578 bytes and kept all three requested methods in view. The [Go and Java follow-up](bench/RESULTS.md#go-and-java-follow-up) measured fresh agent sessions with that fix. [Per-language results, caveats and reproduction](bench/RESULTS.md#four-more-languages)
-
-**Rust on ripgrep.** Three fresh Astra 6.3 medium rounds compared the final build with new grep and CodeGraph sessions each time. All nine edits passed the focused checks. Mapout used 15.3% fewer total tokens than grep and 15.0% fewer total tokens than CodeGraph.
-
-| Tool | Total tokens | Without cached input | Calls | Mean elapsed |
-|---|---:|---:|---:|---:|
-| Mapout | 191,022 | 28,369 | 12 | 64.76 s |
-| Grep and rg | 225,442 | 31,767 | 14 | 72.35 s |
-| CodeGraph | 224,781 | 30,971 | 14 | 69.71 s |
-
-For the same ByteSet task, the median warm packed lookup fell from 134.6 ms to 12.8 ms. The table includes agent editing and verification time. The results cover one Rust task. [Both benchmark sets, raw data and reproduction steps](bench/RESULTS.md#fresh-rust-controls)
-
-**Earlier Rust and TypeScript comparison.** All 18 Astra 6.3 medium edits passed focused checks. Each cell shows total tokens across three sessions and mean time per session. Index setup is excluded.
-
-| Task | Mapout | Grep and rg | CodeGraph |
-|---|---:|---:|---:|
-| ripgrep · Rust | 260,824 / 72.9 s | 241,178 / 69.7 s | 241,404 / 84.2 s |
-| VS Code · TypeScript | 289,656 / 96.7 s | 371,123 / 107.7 s | 347,807 / 99.1 s |
-| Both | 550,480 / 84.8 s | 612,301 / 88.7 s | 589,211 / 91.6 s |
-
-Mapout saved **10.1% in total tokens versus grep and 6.6% versus CodeGraph** across both tasks. Excluding cached input, it used 69,691 tokens versus 79,261 and 77,541 respectively. TypeScript used fewer total tokens than both controls in all three rounds. Rust did so once. Mapout finished faster on average overall, though grep was faster in every Rust round.
-
-A separate Rust follow-up added Cargo dependency names and test locations to the pack. All three edits passed. Total usage fell to 235,997 tokens, 2.1% below the earlier grep total and 2.2% below CodeGraph. Mean time was 72.5 seconds, still slower than grep. These follow-up comparisons reuse controls. [Per-round results, checks and raw measurements](bench/RESULTS.md#repeated-rust-and-typescript-coding-trials)
-
-**Packed edits on four repositories.** The compact workflow used **439,421 total tokens**, 2.3% below grep and 18.0% below CodeGraph. Excluding cached input it used 49,965 tokens versus 57,728 for grep and 55,824 for CodeGraph. All 20 completed Astra 6.3 medium edits passed focused checks.
-
-| Task | Mapout compact | Grep and rg | CodeGraph |
-|---|---:|---:|---:|
-| RocksDB (C++) | 114,694 | 161,820 | 173,986 |
-| CPython (Python) | 98,264 | 113,769 | 158,778 |
-| ripgrep (Rust) | 100,089 | 65,976 | 93,801 |
-| VS Code (TypeScript) | 126,374 | 108,148 | 109,196 |
-
-On C++ and Python, Mapout went from 20 tool calls to 13 across the two tasks. Rust and TypeScript still used more tokens than both controls. Mean elapsed time across all four projects was 92.4 s for Mapout, 83.6 s for grep and 89.8 s for CodeGraph.
-
-The initial packed run used 540,396 tokens. Two follow-ups reused the same eight control sessions. Grouping edits used 434,263 tokens, while the compact approach above used the fewest tokens excluding cached input. Each combination ran once and concurrency differed. [All rounds, raw measurements and limitations](bench/RESULTS.md#packed-edits-and-grouped-checks)
-
-**Earlier full-graph coding tasks.** All 12 Astra 6.3 medium edits passed focused checks across Rust, C++, Python and TypeScript. Mapout used **635,051 total tokens**, 24.3% more than grep and rg (511,056) and 1.6% more than CodeGraph (625,224). Excluding cached input, mapout used 60,719 tokens, grep used 63,052 and CodeGraph used 63,745. Mapout took the most model calls and had the longest mean completion time. We ran each combination once on the first disk-backed build, before the final ranking and cache changes. [Tasks, timings and limitations](bench/RESULTS.md#coding-outcomes)
-
-**Earlier two-project coding benchmark.** We ran 12 Astra 6.3 medium sessions adding strict CSV handling to CPython and bounded synchronous and asynchronous searches to VS Code. All 12 edits passed the focused behavior checks. Mapout used 568,470 total tokens, grep and rg used 581,253 and CodeGraph used 719,915. Excluding cached input, grep used 63,365 tokens and mapout used 64,066. Grep also had the lowest mean completion time. These two tasks give a small sample. [Results by round and executable checks](bench/RESULTS.md#full-graph-and-mcp)
-
-**Four navigation tasks, two runs each.** With Astra 6.3 medium, filtered navigation and shell search used 164,522 total tokens across eight correct answers. Grep used 174,470 and CodeGraph used 207,806, also with eight correct answers each. The filtered follow-up reused the controls from the initial comparison and included a batching hint. Excluding cached input, mapout used 5.6% more tokens than grep. [Measurements, prompts and limitations](bench/RESULTS.md#selective-definition-navigation)
-
-In an earlier set of **12 read-only navigation sessions** on CPython and VS Code, all three workflows answered every question correctly. Astra 6.3 medium used **105,285 total tokens with mapout**, 103,627 with CodeGraph and 89,894 with grep and rg. Average times were within 0.1 seconds of each other. For a known identifier and a short answer, try grep first. [Large repository measurements and limitations](bench/RESULTS.md#large-repository-navigation-and-memory)
-
-### Multi-file edits
-
-We ran 18 Astra 6.3 medium sessions on Django, Hono and LevelDB, followed by six fresh mapout sessions with the final CLI and updated guidance. The follow-up reused the original controls. Each row covers two runs per project. All 24 changes passed focused behavior checks and changed test files.
-
-| Workflow | Total tokens | Uncached input + output | Calls | Mean seconds |
-|---|---:|---:|---:|---:|
-| Plain search (grep and rg) | 816,888 | 104,393 | 38 | 88.44 |
-| CodeGraph 1.6.7 + shell | 776,870 | 98,410 | 37 | 83.86 |
-| mapout with session reads required | 971,549 | 101,518 | 50 | 96.41 |
-| mapout with agent choice | 814,885 | 89,201 | 44 | 84.34 |
-
-**Use a packed read for a one-shot edit. Use a session when the next query will overlap the last one.** Across two controlled C++ replays, the session returned every distinct source line and no duplicate locations. Requiring it on every task led to more calls. The follow-up used 0.25% fewer total tokens than plain search and 4.9% more than CodeGraph. Excluding cached input, it used 14.6% and 9.4% fewer respectively. Time excludes index setup.
-
-On LevelDB the follow-up still used more total tokens than either control. The earlier packed round beat both controls overall, so these small samples do not establish consistent whole-task savings.
-
-In a separate test of 182 symbols, mapout had the highest mean per-symbol F1 on each project. Exact references can still miss callers. On Hono they recovered 40.6% of reference lines, compared with 94.8% for plain search. Check possible uses and search text before a broad migration.
-
-[Results and limitations](bench/RESULTS.md) · [Three-way measurements](bench/agent/session.csv) · [Follow-up](bench/agent/adaptive.csv) · [Reproduce the experiment](bench/agent/THREE_WAY.md)
-
-</details>
+[All results, methods and limitations](bench/RESULTS.md) · [Reproduce the experiments](bench/agent/THREE_WAY.md)
 
 ## Development
 
