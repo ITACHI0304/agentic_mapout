@@ -26,6 +26,7 @@ cd "$work/served"
 tar -czf "mapout-$target.tar.gz" -C .. "mapout$exe"
 if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
 $sum "mapout-$target.tar.gz" >"mapout-$target.tar.gz.sha256"
+cp "$here/install.sh" "$here/install.ps1" "$work/served/"
 python=$(command -v python3 || command -v python)
 cd "$here"
 "$python" -m http.server 8731 --bind 127.0.0.1 --directory "$work/served" >/dev/null 2>&1 &
@@ -39,6 +40,15 @@ if [ -n "$exe" ]; then
     mkdir -p .mapout/bin
     echo unrelated > .mapout/bin/mapout.exe.old
 fi
+# Run the README delivery method and verify CLI-only installs skip setup.
+if [ -n "$exe" ]; then
+    powershell -NoProfile -Command '& ([scriptblock]::Create((Invoke-RestMethod "$env:MAPOUT_BASE_URL/install.ps1"))) -NoInit'
+else
+    curl -fsSL "$MAPOUT_BASE_URL/install.sh" | sh -s -- --no-init
+fi
+test -f ".mapout/bin/mapout$exe"
+test ! -e .mcp.json
+test ! -e AGENTS.md
 # Twice, because replacing an installed program is a case of its own.
 for _ in 1 2; do
     if [ -n "$exe" ]; then
@@ -49,7 +59,6 @@ for _ in 1 2; do
 done
 # Offline updates must use the files beside the script, even with a broken mirror.
 export MAPOUT_BASE_URL=http://127.0.0.1:1
-cp "$here/install.sh" "$here/install.ps1" "$work/served/"
 offline_install() {
     if [ -n "$exe" ]; then
         powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/served/install.ps1")" -Offline

@@ -25,8 +25,10 @@ cp "../$program" ".mapout/bin/$program"
 ".mapout/bin/$program" init
 test -s .codex/config.toml
 test -s .mcp.json
-grep -F -- "--session" AGENTS.md
+grep -F -- "--brake 3000" AGENTS.md
 cmp "../$program" ".mapout/bin/$program"
-".mapout/bin/$program" find --pack release_check | grep -F 'return 42'
+".mapout/bin/$program" find --pack --session smoke --brake 50 release_check | grep -F 'return 42'
+".mapout/bin/$program" find --session smoke sample.py:1-1 | grep -F 'Brake: stop'
+".mapout/bin/$program" find --session smoke --brake 500 sample.py:1-1 | grep -F 'already shown'
 ".mapout/bin/$program" remove
 test ! -e .mcp.json

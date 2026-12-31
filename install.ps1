@@ -1,11 +1,11 @@
 # Installs mapout into the current project, at .mapout\bin\mapout.exe.
 #
-#   (gh api repos/ITACHI0304/agentic_mapout/contents/install.ps1 -H "Accept: application/vnd.github.raw+json" | Out-String) | Invoke-Expression
+#   & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1')))
 #
 # Set $env:MAPOUT_NO_INIT = 1 first to skip `mapout init`.
 # MAPOUT_BASE_URL replaces the release address, for mirrors and tests.
 
-param([switch]$Offline)
+param([switch]$Offline, [switch]$NoInit)
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -41,9 +41,6 @@ param([switch]$Offline)
         if ($Offline) {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $archive) -Destination $file
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot "$archive.sha256") -Destination "$file.sha256"
-        } elseif (-not $env:MAPOUT_BASE_URL -and (Get-Command gh -CommandType Application -ErrorAction SilentlyContinue)) {
-            & gh release download --repo ITACHI0304/agentic_mapout --pattern $archive --pattern "$archive.sha256" --dir $work
-            if ($LASTEXITCODE -ne 0) { throw 'mapout: check GitHub repository access with gh auth status' }
         } else {
             Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive" -OutFile $file
             Invoke-WebRequest -UseBasicParsing -Uri "$base/$archive.sha256" -OutFile "$file.sha256"
@@ -91,8 +88,12 @@ param([switch]$Offline)
         Remove-Item -LiteralPath $work -Recurse -Force
     }
 
-    if (-not $env:MAPOUT_NO_INIT) {
+    & $program --version
+    if ($LASTEXITCODE -ne 0) { throw 'mapout: cannot run the installed executable' }
+    if (-not $NoInit -and -not $env:MAPOUT_NO_INIT) {
         & $program init
         if ($LASTEXITCODE -ne 0) { throw 'mapout: init failed' }
+        Write-Host 'Restart your agent if it is open. Ask it to use Mapout to find the entry points.'
+        Write-Host 'Try .\.mapout\bin\mapout.exe map --limit 400'
     }
 }

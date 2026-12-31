@@ -1,9 +1,10 @@
 #!/bin/sh
 # Installs mapout into the current project, at .mapout/bin/mapout.
 #
-#   gh api repos/ITACHI0304/agentic_mapout/contents/install.sh -H "Accept: application/vnd.github.raw+json" | sh
+#   curl -fsSL https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.sh | sh
 #
 # Options (after `sh -s --` when piped):
+#   --offline   use the archive and checksum beside this script
 #   --global    install to ~/.local/bin instead
 #   --no-init   do not run `mapout init` afterwards
 #
@@ -62,11 +63,6 @@ download() {
         [ -f "$asset" ] || fail "missing offline asset: $asset"
         cp "$asset" "$2" || fail "cannot copy $asset"
         return
-    fi
-    if [ -z "${MAPOUT_BASE_URL:-}" ] && command -v gh >/dev/null 2>&1; then
-        if gh release download --repo ITACHI0304/agentic_mapout --pattern "${1##*/}" --output "$2"; then
-            [ -s "$2" ] && return 0
-        fi
     fi
     if command -v curl >/dev/null 2>&1; then
         if [ -n "${MAPOUT_BASE_URL:-}" ]; then
@@ -154,7 +150,7 @@ main() {
     printf 'Preparing %s\n' "$archive"
     download "$BASE_URL/$archive" "$work/$archive" ||
         fail "could not download $BASE_URL/$archive
-Check repository access with gh auth status and confirm a release exists for $target. Nothing was installed."
+Check your connection or use --offline with the $target archive and checksum. Nothing was installed."
     download "$BASE_URL/$archive.sha256" "$work/sum" ||
         fail "could not download the checksum. Nothing was installed."
 
@@ -181,6 +177,7 @@ Check repository access with gh auth status and confirm a release exists for $ta
         esac
     fi
 
+    "$dir/mapout$exe" --version
     if [ "$run_init" = no ]; then
         return
     fi
@@ -189,6 +186,10 @@ Check repository access with gh auth status and confirm a release exists for $ta
         return
     fi
     "$dir/mapout$exe" init || fail "installed, but mapout init failed"
+    printf '%s\n' 'Restart your agent if it is open. Ask it to use Mapout to find the entry points.'
+    if [ "$global" = no ]; then
+        printf 'Try ./.mapout/bin/mapout%s map --limit 400\n' "$exe"
+    fi
 }
 
 # The braces are on purpose: a script cut off on the way does nothing.

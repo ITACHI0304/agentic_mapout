@@ -1,6 +1,52 @@
 # Mapout
 
-Mapout builds a local map of your code for you and your coding agent. Find a definition, see which callers depend on it and read example tests without opening every file. Each query checks the index against your working tree.
+Mapout builds a local code map for you and your coding agent. Find definitions, trace callers and read relevant tests without sending entire files into the conversation.
+
+[Install](#one-time-setup) · [First query](#first-query) · [Agent workflows](#what-the-agent-sees) · [Commands](#commands) · [Privacy](#your-files-and-secrets) · [Benchmarks](#results)
+
+## One-time setup
+
+Open a terminal **in the project you want to map**. Run one command for your platform. No GitHub account, `gh`, Node.js, npm or Rust installation is required.
+
+### macOS and Linux
+
+Apple silicon, Intel Macs, Linux x64 and Linux ARM64 are supported.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.sh | sh
+```
+
+### Windows PowerShell
+
+Use PowerShell on Windows x64.
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1')))
+```
+
+The [shell installer](install.sh) and [PowerShell installer](install.ps1) download the latest [native release](https://github.com/ITACHI0304/agentic_mapout/releases/latest), verify the archive against its SHA-256 checksum and run `mapout init`. The executable stays in `.mapout/bin/`. Setup leaves your shell profile and system PATH unchanged. You can [review and run the installer offline](#offline-installation) or [skip agent setup](#terminal-only).
+
+### First query
+
+**Using a coding agent?** Restart the client if it is already open. Approve project trust or the MCP server if prompted. Try this prompt.
+
+> Use Mapout to find the entry points, trace one request and show the relevant tests.
+
+The first query builds the index. Later queries check the working tree for changes. Your client starts the MCP server automatically. You do not need to run a server yourself.
+
+**Using the terminal?** Print a short project map from the same folder.
+
+| Platform | Command |
+|---|---|
+| macOS or Linux | `./.mapout/bin/mapout map --limit 400` |
+| Windows PowerShell | `.\.mapout\bin\mapout.exe map --limit 400` |
+
+The rest of this guide uses `mapout` as shorthand for that executable. To use the short command in your **current terminal only**, run `export PATH="$PWD/.mapout/bin:$PATH"` on macOS or Linux, or `Set-Alias mapout "$PWD\.mapout\bin\mapout.exe"` in PowerShell.
+
+Mapout supports **Python, JavaScript, TypeScript, C, C++, Rust, Go and Java**. Rust, Go and Java support is experimental. CLI commands run locally and exit after answering.
+
+<details>
+<summary>Example result for a Python method</summary>
 
 ```
 $ mapout find Store.get
@@ -14,47 +60,45 @@ complete list; 1 other "get" in code is a different symbol
 calls Store._load:8
 ```
 
-CLI queries run locally and exit when complete. Your agent can keep an MCP server running between calls. Mapout supports **eight languages** including Python, JavaScript, TypeScript, C, C++, Rust, Go and Java. Rust, Go and Java support is experimental. See the benchmark section for task-specific results across all eight languages.
+</details>
 
-[Install](#one-time-setup) · [Agent workflows](#what-the-agent-sees) · [Command reference](#commands) · [Privacy](#your-files-and-secrets) · [Memory](#disk-and-memory) · [Benchmarks](#results)
+### Update, troubleshoot or uninstall
 
-## One-time setup
+| Situation | What to do |
+|---|---|
+| Update | Close running Mapout servers, repeat the install command and restart your agent. Check the version with `mapout --version`. |
+| Agent cannot see Mapout | Reopen the project root and check the client’s MCP settings. Run `mapout init` again if you moved the folder. |
+| Command not found | Use the full project-local path from [First query](#first-query). |
+| Download or checksum error | Download a fresh archive and checksum from the same release. Use [offline installation](#offline-installation). |
+| Uninstall | Preview with `mapout remove --dry-run`, run `mapout remove`, then delete the executable in `.mapout/bin/`. Preserve unrelated files in `.mapout/`. |
 
-Install Mapout from a GitHub release in the root of the project you want to map. The installer downloads one native executable, verifies its SHA-256 checksum and runs `mapout init` for your agents. It leaves your shell PATH and application dependencies unchanged.
+### Terminal only
 
-**Access** · This repository is private. You need repository access or a trusted copy of the release files. [Install without gh](#install-without-gh) from browser downloads, or use [GitHub CLI](https://cli.github.com/) with an account that can read `ITACHI0304/agentic_mapout`. If you haven’t signed in, run `gh auth login` once. You can check access with `gh repo view ITACHI0304/agentic_mapout`. Only run an installer from a repository you trust.
+<details>
+<summary>Install without changing agent settings</summary>
 
-### macOS and Linux
-
-For Apple silicon, ARM64 Linux or x64, run this in the project root.
+**macOS or Linux**
 
 ```sh
-gh api repos/ITACHI0304/agentic_mapout/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | sh
+curl -fsSL https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.sh | sh -s -- --no-init
 ```
 
-Check the installation and print a short project map.
-
-```sh
-./.mapout/bin/mapout --version
-./.mapout/bin/mapout map --limit 400
-```
-
-### Windows PowerShell
-
-Run this in the project root on Windows x64.
+**Windows PowerShell**
 
 ```powershell
-(gh api repos/ITACHI0304/agentic_mapout/contents/install.ps1 -H 'Accept: application/vnd.github.raw+json' | Out-String) | Invoke-Expression
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1'))) -NoInit
 ```
 
-```powershell
-.\.mapout\bin\mapout.exe --version
-.\.mapout\bin\mapout.exe map --limit 400
-```
+To enable agent tools later, run the local executable with `init`.
 
-### Install without gh
+</details>
 
-Sign in to GitHub in your browser. Save [install.sh](install.sh) for macOS or Linux, or [install.ps1](install.ps1) for Windows using **Download raw file**. From the [latest release](https://github.com/ITACHI0304/agentic_mapout/releases/latest), download the archive below **and** its companion file ending in `.sha256`. Keep all three files together in Downloads. Leave the archive compressed.
+### Offline installation
+
+<details>
+<summary>Download in a browser and install from local files</summary>
+
+Save [install.sh](install.sh) for macOS or Linux, or [install.ps1](install.ps1) for Windows using **Download raw file**. From the [latest release](https://github.com/ITACHI0304/agentic_mapout/releases/latest), download the archive below **and** its companion file ending in `.sha256`. Keep all three files together in Downloads. Leave the archive compressed.
 
 | Computer | Archive |
 |---|---|
@@ -78,26 +122,12 @@ sh "$HOME/Downloads/install.sh" --offline
 & "$HOME\Downloads\install.ps1" -Offline
 ```
 
-### Start using Mapout
-
-Open the project in your agent, restart the client if it was already running, and approve project trust or the MCP server if prompted. Ask **“Use Mapout to identify the entry points, trace one request and show the relevant tests.”** The first query builds an index. Later queries check the working tree for changes.
-
-The examples below use `mapout` as shorthand for the local executable above. Agents with MCP enabled can call the tools directly. No separate server command is needed.
-
-| Task | How |
-|---|---|
-| Update | Close running Mapout servers and repeat the install command. Restart your agent. |
-| Refresh agent settings | Run the local executable with `init` after moving a project. |
-| Preview cleanup | Run it with `remove --dry-run`. |
-| Uninstall | Run it with `remove`, then delete only the Mapout executable in `.mapout/bin/`. Preserve any other files in `.mapout/`. |
-| Troubleshoot access | Check `gh auth status` and `gh release view -R ITACHI0304/agentic_mapout`. A 404 can mean the signed-in account lacks access. |
+</details>
 
 <details>
-<summary>Local checkout, terminal-only use and manual installation</summary>
+<summary>Local checkout, user-wide installation and Rust builds</summary>
 
-If you already cloned Mapout next to your project, review [install.sh](install.sh) or [install.ps1](install.ps1). From your target project, run `sh ../agentic_mapout/install.sh` or `& ..\agentic_mapout\install.ps1` in PowerShell to download the latest release.
-
-On Unix, use `sh ../agentic_mapout/install.sh --help` to see all options. Add `--no-init` to skip agent configuration, or `--global` to install in `~/.local/bin`. For a terminal-only installation on Windows, set `$env:MAPOUT_NO_INIT = '1'` before installation and clear it afterward with `Remove-Item Env:MAPOUT_NO_INIT`.
+From the project you want to map, run `sh ../agentic_mapout/install.sh` or `& ..\agentic_mapout\install.ps1` if you already cloned Mapout alongside it. On Unix, add `--global` to install in `~/.local/bin` or use `--help` for all options.
 
 To build from a sibling checkout with Rust 1.90+ and Cargo, run the following in your project.
 
@@ -120,7 +150,7 @@ Setup writes project-local MCP settings for Codex, Claude Code, Cursor and Antig
 |---|---|---|
 | Explore an unfamiliar repository | `map` with `{"budget":400}` | Outline the relevant file with `map` and a `path` |
 | Locate an implementation | `find` with `{"name":"Store.get","nav":true}` | Add `lines` with a regex to inspect just the relevant lines |
-| Make a multi-symbol edit | `find` with `{"name":"Store.get Store.save","pack":true,"session":"store-42"}` | Read missing ranges with the same session ID |
+| Make a multi-symbol edit | `find` with `{"name":"Store.get Store.save","pack":true,"session":"store-42","brake":3000}` | Read missing ranges with the same session ID |
 | Assess a change | `impact` with `{"name":"Store.get"}` | After editing, call `impact` with `{}` in Git and run the relevant tests |
 | Discover application boundaries | `surface` with `{}` | Inspect the handler by name with `find` |
 
@@ -152,7 +182,7 @@ The CLI equivalent uses the local executable. The map is a ranked text outline.
 
 Starting in 0.1.2, add `--session ID` to `--pack` to track the definition lines delivered by the pack. Sample imports, tests and call hints can recur. For explicit ranges, use the same ID without `--pack`. Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files. The examples below abbreviate the executable path as `mapout`.
 
-**Token brake on main** · The v0.1.2 release predates this option. Build from the main checkout using the Cargo instructions above to try it. Start each edit with one batched read and reuse its ID only for missing evidence.
+**Token brake (v0.1.3+)** · Run `mapout --version` to check your installation. Start each edit with one batched read and reuse its ID only for missing evidence.
 
 ```sh
 .mapout/bin/mapout find --pack --session fix-42 --brake 3000 Store.get Store.save
