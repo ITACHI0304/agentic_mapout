@@ -42,9 +42,9 @@ if [ -n "$exe" ]; then
 fi
 # Run the README delivery method and verify CLI-only installs skip setup.
 if [ -n "$exe" ]; then
-    powershell -NoProfile -Command '& ([scriptblock]::Create((Invoke-RestMethod "$env:MAPOUT_BASE_URL/install.ps1"))) -NoInit'
+    powershell -NoProfile -Command '& ([scriptblock]::Create((Invoke-RestMethod "$env:MAPOUT_BASE_URL/install.ps1"))) -Local -NoInit'
 else
-    curl -fsSL "$MAPOUT_BASE_URL/install.sh" | sh -s -- --no-init
+    curl -fsSL "$MAPOUT_BASE_URL/install.sh" | sh -s -- --local --no-init
 fi
 test -f ".mapout/bin/mapout$exe"
 test ! -e .mcp.json
@@ -52,18 +52,42 @@ test ! -e AGENTS.md
 # Twice, because replacing an installed program is a case of its own.
 for _ in 1 2; do
     if [ -n "$exe" ]; then
-        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$here/install.ps1")"
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$here/install.ps1")" -Local
     else
-        sh "$here/install.sh"
+        sh "$here/install.sh" --local
     fi
 done
+# Simulate a clean user installation. No project settings should be created.
+(
+    mkdir -p "$work/user home/.codex" "$work/user home/.cursor" "$work/second project/.git"
+    cd "$work/user home"
+    unset CODEX_HOME CLAUDE_CONFIG_DIR CLAUDE_PROJECT_DIR
+    export HOME="$PWD"
+    if [ -n "$exe" ]; then
+        export USERPROFILE="$(cygpath -w "$HOME")"
+        powershell -NoProfile -Command '& ([scriptblock]::Create((Invoke-RestMethod "$env:MAPOUT_BASE_URL/install.ps1")))'
+    else
+        curl -fsSL "$MAPOUT_BASE_URL/install.sh" | sh
+    fi
+    shared="$HOME/.local/bin/mapout$exe"
+    "$shared" doctor | grep 'registered.*Codex'
+    grep -F -- '--auto' .cursor/mcp.json
+    cd "$work/second project"
+    echo 'def second(): return 7' >second.py
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"second","pack":true}}}' | "$shared" mcp --auto | grep 'return 7'
+    test ! -e .mcp.json
+    test ! -e AGENTS.md
+    test ! -e .mapout/bin
+    "$shared" remove --global
+    ! grep -q mapout "$HOME/.codex/config.toml"
+)
 # Offline updates must use the files beside the script, even with a broken mirror.
 export MAPOUT_BASE_URL=http://127.0.0.1:1
 offline_install() {
     if [ -n "$exe" ]; then
-        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/served/install.ps1")" -Offline
+        powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/served/install.ps1")" -Offline -Local
     else
-        sh "$work/served/install.sh" --offline
+        sh "$work/served/install.sh" --local --offline
     fi
 }
 offline_install

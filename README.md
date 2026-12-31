@@ -6,7 +6,9 @@ Mapout builds a local code map for you and your coding agent. Find definitions, 
 
 ## One-time setup
 
-Open a terminal **in the project you want to map**. Run one command for your platform. No GitHub account, `gh`, Node.js, npm or Rust installation is required.
+**Install once per user.** Run one command from any folder. Mapout 0.1.4 installs a shared executable and adds an MCP server to detected agents. Open another project and the same executable serves it. No per-project install, `init`, GitHub login, npm, `gh` or Rust toolchain is required.
+
+The installer changes your [user-level agent settings](#what-the-agent-sees). Choose [terminal only](#terminal-only) or [project only](#project-only) if you prefer a narrower setup.
 
 ### macOS and Linux
 
@@ -24,24 +26,24 @@ Use PowerShell on Windows x64.
 & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1')))
 ```
 
-The [shell installer](install.sh) and [PowerShell installer](install.ps1) download the latest [native release](https://github.com/ITACHI0304/agentic_mapout/releases/latest), verify the archive against its SHA-256 checksum and run `mapout init`. The executable stays in `.mapout/bin/`. Setup leaves your shell profile and system PATH unchanged. You can [review and run the installer offline](#offline-installation) or [skip agent setup](#terminal-only).
+The [shell installer](install.sh) and [PowerShell installer](install.ps1) download the latest [native build](https://github.com/ITACHI0304/agentic_mapout/releases/latest), verify its SHA-256 checksum and run `init --global`. Setup leaves your shell profile, PATH and project files unchanged. An [offline installation](#offline-installation) is also available.
 
 ### First query
 
-**Using a coding agent?** Restart the client if it is already open. Approve project trust or the MCP server if prompted. Try this prompt.
+Restart any open agent after installing. Open a trusted project and approve the MCP server if prompted. Try this prompt.
 
-> Use Mapout to find the entry points, trace one request and show the relevant tests.
+> Find the entry points, trace one request and show the tests that cover it.
 
-The first query builds the index. Later queries check the working tree for changes. Your client starts the MCP server automatically. You do not need to run a server yourself.
+The client starts Mapout automatically when it loads the server. The agent decides which tools to call. To verify the integration, ask it to use Mapout explicitly and check the tool activity. The first query builds a local index. Later queries check the working tree for changes.
 
-**Using the terminal?** Print a short project map from the same folder.
+**Optional terminal check** · Run either command for your system. The first checks agent registration. Run the second inside any project.
 
-| Platform | Command |
-|---|---|
-| macOS or Linux | `./.mapout/bin/mapout map --limit 400` |
-| Windows PowerShell | `.\.mapout\bin\mapout.exe map --limit 400` |
+| Platform | Check setup | Map a project |
+|---|---|---|
+| macOS or Linux | `~/.local/bin/mapout doctor` | `~/.local/bin/mapout map --limit 400` |
+| Windows PowerShell | `& "$env:USERPROFILE\.local\bin\mapout.exe" doctor` | `& "$env:USERPROFILE\.local\bin\mapout.exe" map --limit 400` |
 
-The rest of this guide uses `mapout` as shorthand for that executable. To use the short command in your **current terminal only**, run `export PATH="$PWD/.mapout/bin:$PATH"` on macOS or Linux, or `Set-Alias mapout "$PWD\.mapout\bin\mapout.exe"` in PowerShell.
+Examples below abbreviate the executable path as `mapout`. If it is outside your PATH, use the full path above or set a shortcut in your current terminal with `export PATH="$HOME/.local/bin:$PATH"` on Unix or `Set-Alias mapout "$env:USERPROFILE\.local\bin\mapout.exe"` in PowerShell. Agents use the absolute executable path directly.
 
 Mapout supports **Python, JavaScript, TypeScript, C, C++, Rust, Go and Java**. Rust, Go and Java support is experimental. CLI commands run locally and exit after answering.
 
@@ -66,11 +68,35 @@ calls Store._load:8
 
 | Situation | What to do |
 |---|---|
-| Update | Close running Mapout servers, repeat the install command and restart your agent. Check the version with `mapout --version`. |
-| Agent cannot see Mapout | Reopen the project root and check the client’s MCP settings. Run `mapout init` again if you moved the folder. |
-| Command not found | Use the full project-local path from [First query](#first-query). |
+| Update | Close open Mapout servers, repeat the install command and restart your agent. Check `mapout --version`. |
+| Installed another agent later | Run `mapout init --global` once to repeat detection. This applies to all projects. |
+| Agent cannot see Mapout | Check `mapout doctor`, open one trusted workspace, verify MCP is enabled and reconnect. Doctor checks settings, not live tool selection. |
+| Existing custom entry or invalid configuration | Mapout reports the conflict and leaves the file alone. Review that client's settings before retrying. |
 | Download or checksum error | Download a fresh archive and checksum from the same release. Use [offline installation](#offline-installation). |
-| Uninstall | Preview with `mapout remove --dry-run`, run `mapout remove`, then delete the executable in `.mapout/bin/`. Preserve unrelated files in `.mapout/`. |
+| Uninstall | Close agent clients. Preview with `mapout remove --global --dry-run`, run `mapout remove --global`, then delete only the shared executable listed above. Project caches stay in place. |
+
+**Upgrading from 0.1.3 or earlier** · Your old project settings can override the shared server. In projects where you previously ran the local installer, use the old executable's `remove --dry-run` and then `remove` before deleting the old binary in `.mapout/bin/`. Preserve unrelated files under `.mapout/`. New projects need no migration.
+
+### Project only
+
+<details>
+<summary>Install into one project and leave user settings alone</summary>
+
+**macOS or Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.sh | sh -s -- --local
+```
+
+**Windows**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1'))) -Local
+```
+
+Run the command at the project root. This installs in `.mapout/bin/` and runs `init` for the current project. It also adds instructions to `AGENTS.md` and `CLAUDE.md`. Review machine-specific settings before committing. If you move the project, run the local executable with `init` again.
+
+</details>
 
 ### Terminal only
 
@@ -89,7 +115,7 @@ curl -fsSL https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/inst
 & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1'))) -NoInit
 ```
 
-To enable agent tools later, run the local executable with `init`.
+To enable agent tools later, run `mapout init --global`.
 
 </details>
 
@@ -108,7 +134,7 @@ Save [install.sh](install.sh) for macOS or Linux, or [install.ps1](install.ps1) 
 | Linux ARM64 | `mapout-aarch64-unknown-linux-musl.tar.gz` |
 | Windows x64 | `mapout-x86_64-pc-windows-msvc.tar.gz` |
 
-From the project root, run the command for your system. Offline mode verifies the checksum, installs the binary and runs agent setup without network access.
+Run the command for your system from any folder. Offline mode verifies the checksum and performs the same per-user setup without network access.
 
 **macOS or Linux**
 
@@ -125,24 +151,34 @@ sh "$HOME/Downloads/install.sh" --offline
 </details>
 
 <details>
-<summary>Local checkout, user-wide installation and Rust builds</summary>
+<summary>Build from source</summary>
 
-From the project you want to map, run `sh ../agentic_mapout/install.sh` or `& ..\agentic_mapout\install.ps1` if you already cloned Mapout alongside it. On Unix, add `--global` to install in `~/.local/bin` or use `--help` for all options.
-
-To build from a sibling checkout with Rust 1.90+ and Cargo, run the following in your project.
+Run these commands in a Mapout checkout with Rust 1.90 or newer.
 
 ```sh
-cargo install --path ../agentic_mapout --root .mapout --locked
-./.mapout/bin/mapout init
+cargo install --path . --locked
+mapout init --global
 ```
 
-On Windows use `.\.mapout\bin\mapout.exe init` for the second command.
+Cargo installs in its own binary directory. Choose one installation method so the server entry points to the executable you use.
 
 </details>
 
 ## What the agent sees
 
-Setup writes project-local MCP settings for Codex, Claude Code, Cursor and Antigravity, plus Gemini CLI when `.gemini/` exists. It adds a short instruction block to `AGENTS.md` and `CLAUDE.md`. Review the files flagged as machine-specific before committing. The index is local. Source returned to your agent is subject to that agent's data-handling settings.
+Global setup detects clients by their settings, installation directories or commands on PATH. It registers `mapout mcp --auto` in these user files. It does not add instructions to each repository or change trust settings.
+
+| Client | User configuration |
+|---|---|
+| Codex | `~/.codex/config.toml` or the configured `CODEX_HOME` |
+| Claude Code | `~/.claude.json` or the configured `CLAUDE_CONFIG_DIR` |
+| Cursor | `~/.cursor/mcp.json` |
+| Antigravity CLI | `~/.gemini/config/mcp_config.json` |
+| Gemini CLI | `~/.gemini/settings.json` |
+
+Mapout asks clients that advertise MCP roots for their workspace on the first tool call. A roots-change notification discards the previous workspace. With zero or multiple reported roots, Mapout declines to guess. Open one local workspace and reconnect. Other clients supply a workspace folder, a Claude project directory or the server's working directory. For working-directory discovery, Mapout looks for the nearest `.git` or `.mapout` and otherwise uses the starting folder. Clients that supply no usable folder may require [project-only setup](#project-only).
+
+Each project stores its own index and read history under `.mapout/`. Source returned to an agent is subject to that agent's data-handling settings.
 
 ### Pick a starting point
 
@@ -158,7 +194,7 @@ Try this prompt with names from your own repository.
 
 > Use Mapout to check who calls Store.get before changing its return type. Read Store.get and Store.save together. Show which callers are uncertain, update the tests and run the affected suite. Only request source you still need.
 
-If the agent cannot see the four MCP tools, verify the terminal commands above, open the same project root and check the client's trust and server settings. Run the local executable with `init` after moving the checkout. Review `git status --short` before sharing changes. See [setup and removal](#one-time-setup).
+If the agent cannot see the four MCP tools, verify the terminal commands above, open the same project root and check the client's trust and server settings. Run `mapout doctor` to check the shared registration. See [setup and removal](#one-time-setup).
 
 For definition locations, MCP `find` accepts `{"name":"Store.get Store.save","nav":true}`. To include matching numbered lines in those definitions, use `{"name":"Store.get Store.save","lines":"return|throw"}`. The regex implies navigation mode. Either request can start without loading the reference graph.
 
@@ -174,10 +210,10 @@ For an edit spanning several symbols, start with one packed read. For example, `
 The CLI equivalent uses the local executable. The map is a ranked text outline.
 
 ```sh
-.mapout/bin/mapout map --limit 400
-.mapout/bin/mapout find --pack --session cache-review-47 LRUCache.TotalCharge
-.mapout/bin/mapout find --session cache-review-47 util/cache.cc:150-190
-.mapout/bin/mapout impact LRUCache.TotalCharge
+mapout map --limit 400
+mapout find --pack --session cache-review-47 LRUCache.TotalCharge
+mapout find --session cache-review-47 util/cache.cc:150-190
+mapout impact LRUCache.TotalCharge
 ```
 
 Starting in 0.1.2, add `--session ID` to `--pack` to track the definition lines delivered by the pack. Sample imports, tests and call hints can recur. For explicit ranges, use the same ID without `--pack`. Only session reads share coverage. The CLI also accepts `mapout read` as an alias for `mapout find`. Use a new ID after a context reset or if output was lost. Reads through grep, the editor and other commands are outside mapout's control. Use ordinary text tools for documentation and other unindexed files. The examples below abbreviate the executable path as `mapout`.
@@ -185,8 +221,8 @@ Starting in 0.1.2, add `--session ID` to `--pack` to track the definition lines 
 **Token brake (v0.1.3+)** · Run `mapout --version` to check your installation. Start each edit with one batched read and reuse its ID only for missing evidence.
 
 ```sh
-.mapout/bin/mapout find --pack --session fix-42 --brake 3000 Store.get Store.save
-.mapout/bin/mapout find --session fix-42 src/store.py:80-100
+mapout find --pack --session fix-42 --brake 3000 Store.get Store.save
+mapout find --session fix-42 src/store.py:80-100
 ```
 
 MCP agents can call `find` with `{"name":"Store.get Store.save","pack":true,"session":"fix-42","brake":3000}`. The CLI and MCP share an estimated output allowance across serial reads. Repeating the cap keeps prior spend. The per-call `--limit` (MCP `budget`) still applies. Mapout skips identical blocks of supporting hints while keeping explicit source ranges available.
@@ -251,14 +287,14 @@ For Python, JavaScript and TypeScript, `complete list` means that occurrences of
 
 ## Your files and secrets
 
-- Everything mapout writes stays in the project: the index in `.mapout/`, which git ignores, and the files that `init` lists.
+- The global installer writes one executable and user-level MCP settings. Queries store project-specific data in the Git-ignored `.mapout/` directory. Project-only setup writes the files listed by `init`.
 - Key files are never read. From `.env` files only the names are read, never the values.
 - Passwords, tokens and keys that it recognises in code are replaced with `[redacted]` before anything is saved or printed. No pattern catches every secret, so do not rely on this to clean a repository.
 - Files over 1 MB, minified, generated and binary files are not indexed, and answers mention them when it matters.
 
 ## Disk and memory
 
-The installer downloads only your platform’s archive. The unpacked v0.1.2 executable is approximately **15–16.3 MB**. The index size depends on the repository. The session cache keeps the last 512 records across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers, counters and fingerprints, without source text, paths or raw session IDs.
+The installer downloads only your platform’s archive. For reference, the unpacked v0.1.2 executable was approximately **15–16.3 MB**. The index size depends on the repository. The session cache keeps the last 512 records across tasks in `.mapout/seen.bin` (under 21 KiB), storing line numbers, counters and fingerprints, without source text, paths or raw session IDs.
 
 | Project | Index on disk | Initial indexing peak RAM | Warm CLI peak RAM | MCP RAM after 21 queries |
 |---|---:|---:|---:|---:|

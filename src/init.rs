@@ -4,6 +4,7 @@
 //! comments and formatting stay as they were. The inserted text is recorded in
 //! `.mapout/init.json`, which lets `remove` take out exactly that text.
 
+pub mod global;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
@@ -668,7 +669,13 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .into_owned();
     fs::create_dir_all(dir)?;
     let temporary = dir.join(format!(".{name}.mapout-{}.tmp", std::process::id()));
-    let mut file = fs::OpenOptions::new()
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
         .write(true)
         .create_new(true)
         .open(&temporary)

@@ -8,6 +8,9 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
     strategy:
       matrix:
@@ -57,7 +60,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [checks, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -1,11 +1,11 @@
-# Installs mapout into the current project, at .mapout\bin\mapout.exe.
+# Installs mapout once per user in .local\bin. Use -Local for a single project.
 #
 #   & ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.ps1')))
 #
 # Set $env:MAPOUT_NO_INIT = 1 first to skip `mapout init`.
 # MAPOUT_BASE_URL replaces the release address, for mirrors and tests.
 
-param([switch]$Offline, [switch]$NoInit)
+param([switch]$Offline, [switch]$NoInit, [switch]$Local)
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -18,12 +18,20 @@ param([switch]$Offline, [switch]$NoInit)
     if ($env:MAPOUT_BASE_URL) { $base = $env:MAPOUT_BASE_URL }
     $archive = 'mapout-x86_64-pc-windows-msvc.tar.gz'
 
-    $root = (Get-Location -PSProvider FileSystem).ProviderPath
-    $home_folder = [Environment]::GetFolderPath('UserProfile')
-    if ($root.TrimEnd('\') -eq $home_folder.TrimEnd('\') -or $root -eq [IO.Path]::GetPathRoot($root)) {
-        throw 'mapout: run this in a project folder'
+    $home_folder = $env:USERPROFILE
+    if (-not $home_folder -or -not [IO.Path]::IsPathRooted($home_folder) -or
+        $home_folder.TrimEnd('\') -eq [IO.Path]::GetPathRoot($home_folder).TrimEnd('\')) {
+        throw 'mapout: USERPROFILE must be a user folder'
     }
-    $data = Join-Path $root '.mapout'
+    if ($Local) {
+        $root = (Get-Location -PSProvider FileSystem).ProviderPath
+        if ($root.TrimEnd('\') -eq $home_folder.TrimEnd('\') -or $root -eq [IO.Path]::GetPathRoot($root)) {
+            throw 'mapout: run -Local in a project folder'
+        }
+        $data = Join-Path $root '.mapout'
+    } else {
+        $data = Join-Path $home_folder '.local'
+    }
     $bin = Join-Path $data 'bin'
     $program = Join-Path $bin 'mapout.exe'
     $ignore = Join-Path $data '.gitignore'
@@ -59,7 +67,7 @@ param([switch]$Offline, [switch]$NoInit)
             throw 'mapout: invalid executable in archive'
         }
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
-        if (-not (Test-Path -LiteralPath $ignore)) { [IO.File]::WriteAllText($ignore, "*`n") }
+        if ($Local -and -not (Test-Path -LiteralPath $ignore)) { [IO.File]::WriteAllText($ignore, "*`n") }
         # Windows does not replace a running program, but lets it be renamed.
         $old = $null
         if (Test-Path -LiteralPath $program) {
@@ -91,9 +99,16 @@ param([switch]$Offline, [switch]$NoInit)
     & $program --version
     if ($LASTEXITCODE -ne 0) { throw 'mapout: cannot run the installed executable' }
     if (-not $NoInit -and -not $env:MAPOUT_NO_INIT) {
-        & $program init
-        if ($LASTEXITCODE -ne 0) { throw 'mapout: init failed' }
-        Write-Host 'Restart your agent if it is open. Ask it to use Mapout to find the entry points.'
+        if ($Local) {
+            & $program init
+        } else {
+            & $program init --global
+        }
+        if ($LASTEXITCODE -ne 0) { throw "mapout: setup incomplete. Run & '$program' doctor" }
+    }
+    if ($Local) {
         Write-Host 'Try .\.mapout\bin\mapout.exe map --limit 400'
+    } else {
+        Write-Host 'In a project, try & "$env:USERPROFILE\.local\bin\mapout.exe" map --limit 400'
     }
 }

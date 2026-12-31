@@ -32,3 +32,19 @@ cmp "../$program" ".mapout/bin/$program"
 ".mapout/bin/$program" find --session smoke --brake 500 sample.py:1-1 | grep -F 'already shown'
 ".mapout/bin/$program" remove
 test ! -e .mcp.json
+
+# Run per-user registration against a disposable home. A second project
+# must work through MCP with no local binary or per-project agent files.
+cd "$work"
+mkdir -p "user home/.codex" "next project/.git"
+export HOME="$work/user home"
+unset CODEX_HOME CLAUDE_CONFIG_DIR CLAUDE_PROJECT_DIR
+if [ -n "${EXE:-}" ]; then export USERPROFILE="$(cygpath -w "$HOME")"; fi
+"./$program" init --global
+"./$program" doctor | grep 'registered.*Codex'
+cd "next project"
+echo 'def another(): return 17' > sample.py
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"another","pack":true}}}' | "../$program" mcp --auto | grep 'return 17'
+test ! -e .mcp.json
+test ! -e .mapout/bin
+"../$program" remove --global

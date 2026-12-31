@@ -123,6 +123,7 @@ fn installer_rejects_links_and_directories_before_download() -> anyhow::Result<(
             }
             let output = command
                 .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh"))
+                .arg("--local")
                 .current_dir(p.root())
                 .env("PATH", format!("{}:/usr/bin:/bin", p.root().display()))
                 .output()?;

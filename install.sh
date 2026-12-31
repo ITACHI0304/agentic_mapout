@@ -1,11 +1,11 @@
 #!/bin/sh
-# Installs mapout into the current project, at .mapout/bin/mapout.
+# Installs mapout once per user in ~/.local/bin. Use --local for a single project.
 #
 #   curl -fsSL https://raw.githubusercontent.com/ITACHI0304/agentic_mapout/main/install.sh | sh
 #
 # Options (after `sh -s --` when piped):
 #   --offline   use the archive and checksum beside this script
-#   --global    install to ~/.local/bin instead
+#   --local     install only to .mapout/bin in this project
 #   --no-init   do not run `mapout init` afterwards
 #
 # MAPOUT_BASE_URL replaces the release address, for mirrors and tests.
@@ -94,33 +94,37 @@ check_target() {
 }
 
 main() {
-    global=no
+    global=yes
     offline_dir=""
     run_init=yes
     for option in "$@"; do
         case "$option" in
             --help|-h)
-                printf '%s\n' 'Usage: sh install.sh [--global] [--no-init] [--offline]' \
-                    'Default: install or update .mapout/bin/mapout and configure this project.' \
+                printf '%s\n' 'Usage: sh install.sh [--local | --global] [--no-init] [--offline]' \
+                    'Default: install to ~/.local/bin and register with detected agents.' \
                     '--offline  use archive and checksum beside install.sh' \
-                    '--global   install to ~/.local/bin' \
+                    '--local    install in the current project only' \
                     '--no-init  skip agent configuration'
                 return 0
                 ;;
             --offline) offline_dir=$(CDPATH= cd "$(dirname "$0")" && pwd -P) ;;
             --global) global=yes ;;
+            --local) global=no ;;
             --no-init) run_init=no ;;
-            *) fail "unknown option: $option (known: --global, --no-init, --offline)" ;;
+            *) fail "unknown option: $option (known: --local, --global, --no-init, --offline)" ;;
         esac
     done
 
     project=$(pwd -P)
-    home=$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || true)
+    home=$(CDPATH= cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P || true)
     in_project=yes
     if [ "$project" = "$home" ] || [ "$project" = / ]; then in_project=no; fi
 
     if [ "$global" = yes ]; then
-        [ -n "$home" ] || fail "HOME is not set"
+        [ -n "$home" ] && [ "$home" != / ] || fail "HOME must be a user folder"
+        if [ -L "$home/.local" ] || [ -L "$home/.local/bin" ]; then
+            fail "refusing to install through a symbolic link"
+        fi
         dir="$home/.local/bin"
     else
         [ "$in_project" = yes ] || fail "run this inside a project folder, or use --global"
@@ -181,8 +185,9 @@ Check your connection or use --offline with the $target archive and checksum. No
     if [ "$run_init" = no ]; then
         return
     fi
-    if [ "$in_project" = no ]; then
-        printf 'Now run mapout init inside a project.\n'
+    if [ "$global" = yes ]; then
+        "$dir/mapout$exe" init --global || fail "installed, but some clients could not be configured. Run $dir/mapout$exe doctor"
+        printf 'Try "$HOME/.local/bin/mapout%s" map --limit 400 inside a project.\n' "$exe"
         return
     fi
     "$dir/mapout$exe" init || fail "installed, but mapout init failed"

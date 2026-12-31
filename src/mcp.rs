@@ -1,7 +1,9 @@
 use anyhow::Result;
+mod workspace;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+pub use workspace::serve_auto;
 
 type Object = Map<String, Value>;
 pub trait Tools {
@@ -16,7 +18,7 @@ struct Spec {
 const SPECS: [Spec; 4] = [
     Spec {
         name: "map",
-        description: "Ranked files and signatures.",
+        description: "Rank files and signatures.",
         fields: &[("path", "string")],
     },
     Spec {
@@ -35,7 +37,7 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "impact",
-        description: "Trace callers and tests for a symbol or Git diff (optional base ref).",
+        description: "Callers and tests for symbol or diff (base optional).",
         fields: &[("name", "string"), ("base", "string")],
     },
     Spec {
@@ -179,7 +181,7 @@ fn dispatch(req: &Value, tools: &mut impl Tools) -> Option<Value> {
                 "protocolVersion": version,
                 "serverInfo": {"name":"mapout","version":env!("CARGO_PKG_VERSION")},
                 "capabilities": {"tools":{}},
-                "instructions": "Checks current files. Uses without ? are proven. Stop at `complete list`. Budget in tokens."
+                "instructions": "Use Mapout first for code navigation. Checks current files. Uses without ? are proven. Stop at `complete list`."
             })
         }
         "ping" => json!({}),
@@ -221,10 +223,18 @@ fn respond(req: Value, out: &mut impl Write, tools: &mut impl Tools) -> Result<(
 }
 
 pub fn serve(
-    mut input: impl BufRead,
-    mut output: impl Write,
+    input: impl BufRead,
+    output: impl Write,
     tools: &mut impl Tools,
 ) -> anyhow::Result<()> {
+    read_loop(input, output, |req, out| respond(req, out, tools))
+}
+
+fn read_loop<W: Write>(
+    mut input: impl BufRead,
+    mut output: W,
+    mut process: impl FnMut(Value, &mut W) -> Result<()>,
+) -> Result<()> {
     const LIMIT: usize = 1024 * 1024;
     let mut line = Vec::new();
     loop {
@@ -246,7 +256,7 @@ pub fn serve(
             continue;
         }
         if !oversized && let Ok(req) = serde_json::from_slice(&line) {
-            respond(req, &mut output, tools)?;
+            process(req, &mut output)?;
         } else {
             let msg = if oversized {
                 "Line exceeds 1 MiB"

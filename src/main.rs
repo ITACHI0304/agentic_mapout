@@ -88,15 +88,29 @@ enum Command {
         limit: Limit,
     },
     /// Serve the same answers over MCP on stdin and stdout
-    Mcp,
+    Mcp {
+        /// Bind to the client workspace instead of a fixed project
+        #[arg(long)]
+        auto: bool,
+        #[arg(long, requires = "auto", hide = true)]
+        claude: bool,
+    },
+    /// Show user-level agent registration and executable location
+    Doctor,
     /// Set up the agents used in this project
     Init {
+        /// Manage user-level MCP registrations across projects
+        #[arg(long, conflicts_with = "root")]
+        global: bool,
         /// Only show what would change
         #[arg(long)]
         dry_run: bool,
     },
     /// Undo init and delete the index
     Remove {
+        /// Manage user-level MCP registrations across projects
+        #[arg(long, conflicts_with = "root")]
+        global: bool,
         /// Only show what would change
         #[arg(long)]
         dry_run: bool,
@@ -123,7 +137,30 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<String> {
-    let is_mcp = matches!(cli.command, Command::Mcp);
+    use init::global::{self, Action};
+    match cli.command {
+        Command::Init {
+            global: true,
+            dry_run,
+        } => return global::run(Action::Install, dry_run),
+        Command::Remove {
+            global: true,
+            dry_run,
+        } => return global::run(Action::Remove, dry_run),
+        Command::Doctor => return global::run(Action::Doctor, false),
+        Command::Mcp { auto: true, claude } => {
+            let fallback = cli.root.or_else(|| {
+                let cwd = if claude { client_root() } else { None }
+                    .or_else(|| std::env::current_dir().ok())?;
+                check_root(&cwd).ok()?;
+                Some(discover(&cwd))
+            });
+            mapout::mcp::serve_auto(std::io::stdin().lock(), std::io::stdout().lock(), fallback)?;
+            return Ok(String::new());
+        }
+        _ => {}
+    }
+    let is_mcp = matches!(cli.command, Command::Mcp { .. });
     let root = cli.root.filter(|r| !is_mcp || r != Path::new("."));
     let root = match (root, client_root().filter(|_| is_mcp)) {
         (Some(root), _) => root,
@@ -132,8 +169,8 @@ fn run(cli: Cli) -> Result<String> {
         (None, None) => discover(&std::env::current_dir().context("no current folder")?),
     };
     match cli.command {
-        Command::Init { dry_run } => return init::init(&root, dry_run),
-        Command::Remove { dry_run } => return init::remove(&root, dry_run),
+        Command::Init { dry_run, .. } => return init::init(&root, dry_run),
+        Command::Remove { dry_run, .. } => return init::remove(&root, dry_run),
         _ => check_root(&root)?,
     }
     let mut engine = Engine::for_command(&root)?;
@@ -209,7 +246,7 @@ fn run(cli: Cli) -> Result<String> {
             engine.impact(name.as_deref(), base.as_deref(), limit)
         }
         Command::Surface { limit } => engine.surface(limit.limit.unwrap_or(mapout::SURFACE_LIMIT)),
-        Command::Mcp | Command::Init { .. } | Command::Remove { .. } => {
+        Command::Doctor | Command::Mcp { .. } | Command::Init { .. } | Command::Remove { .. } => {
             engine.serve()?;
             Ok(String::new())
         }
