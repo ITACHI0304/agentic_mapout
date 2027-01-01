@@ -2,7 +2,7 @@
 
 Mapout builds a local code map for you and your coding agent. Find definitions, trace callers and read relevant tests without sending entire files into the conversation.
 
-[Install](#one-time-setup) · [First query](#first-query) · [Agent workflows](#what-the-agent-sees) · [Commands](#commands) · [Privacy](#your-files-and-secrets) · [Benchmarks](#results)
+[Install](#one-time-setup) · [First query](#first-query) · [Agent workflows](#pick-a-starting-point) · [Commands](#commands) · [Privacy](#your-files-and-secrets) · [Benchmarks](#results)
 
 ## One-time setup
 
@@ -32,17 +32,21 @@ The [shell installer](install.sh) and [PowerShell installer](install.ps1) downlo
 
 ### First query
 
-Restart any open agent after installing. Open a trusted project and approve the MCP server if prompted. Try this prompt.
+1. Restart your coding agent and open one trusted project.
+2. Approve Mapout if the agent asks to connect to its Model Context Protocol (MCP) server.
+3. Ask your agent to try this read-only task.
 
-> Find the entry points, trace one request and show the tests that cover it.
+> Use Mapout to show the main files in this project. Pick one function, show where it’s defined and find its callers.
+
+Look for Mapout’s `map` and `find` calls in the agent’s activity. The first query builds a local index. Later queries check for file changes. If the tools are missing, [check agent registration](#update-troubleshoot-or-uninstall).
 
 **Will my agent use local mode automatically?** The installer registers Mapout once. When the client loads the server, the MCP `find` tool advertises `mode: "local"` for edits. The agent chooses when to use it. Ordinary `find` still returns definitions and callers. You can check the tool activity for `"mode":"local"` or ask explicitly.
 
 > Use Mapout’s local mode to read the functions you plan to edit together. Reuse one session for missing lines and check callers before changing a public API.
 
-The first query builds a local index. Later queries check the working tree for changes. The [agent benchmarks](#local-edits-across-eight-languages) explicitly requested local mode, so they measure its use after selection.
+The [agent benchmarks](#local-edits-across-eight-languages) explicitly requested local mode. They measure performance once selected.
 
-**Optional terminal check** · Run either command for your system. The first checks agent registration. Run the second inside any project.
+**Optional terminal check** · Run the first command from any folder. Look for `registered` beside your agent. Run the second inside your project to see a ranked outline.
 
 | Platform | Check setup | Map a project |
 |---|---|---|
@@ -85,6 +89,8 @@ calls Store._load:8
 **Upgrading from 0.1.3 or earlier** · Your old project settings can override the shared server. In projects where you previously ran the local installer, use the old executable's `remove --dry-run` and then `remove` before deleting the old binary in `.mapout/bin/`. Preserve unrelated files under `.mapout/`. New projects need no migration.
 
 ### Project only
+
+Most users can skip this section. The installer’s `--local` option changes **where Mapout is installed**. The query `mapout context --local` changes **which code Mapout returns** and works with the standard shared installation.
 
 <details>
 <summary>Install into one project and leave user settings alone</summary>
@@ -195,13 +201,13 @@ Mapout does not switch between itself and grep, and it cannot see or limit what 
 
 ### Make an edit in one read
 
-When you know which symbols to change, ask for them together. In a project with a `Store` class, for example, start with this CLI command.
+Use local mode when you know which functions to edit. It reads code and leaves the actual edits to you or your agent. Replace `Store.get` and `Store.save` with names from your project and choose a fresh session ID for each task.
 
 ```sh
 mapout context --local --session store-42 --brake 3000 Store.get Store.save
 ```
 
-Agents can make the same request with the MCP `find` tool.
+Alternatively, agents can send these arguments to the MCP `find` tool. Running both examples in the same project shares the session, so the second request can report lines as already shown.
 
 ```json
 {"mode":"local","name":"Store.get Store.save","session":"store-42","brake":3000}
@@ -268,7 +274,7 @@ For an edit spanning several symbols, start with one packed read. For example, `
 {"name":"util/cache.cc:150-190","session":"cache-review-47"}
 ```
 
-The CLI equivalent uses the local executable. The map is a ranked text outline.
+Here is the same example in a LevelDB checkout, with a project outline first and a caller check at the end. Adjust the line range for your checkout.
 
 ```sh
 mapout map --limit 400
@@ -365,16 +371,16 @@ Extensions are matched in lower case. Other files are not indexed, apart from th
 
 ## Certain and possible uses
 
-mapout follows imports, scopes, classes and the types it can work out, so it can tell `store.get()` from `cache.get()`. A use through a second name (`D = Distance`) counts too. When it cannot tell, it says so: those uses are counted apart from the certain ones and marked `?` where they are listed. It does not run a compiler, so code that decides at run time what to call will show up as possible uses, or not at all.
+Mapout uses imports, scopes, classes and inferred types to distinguish `store.get()` from `cache.get()`. A use through a second name (`D = Distance`) counts too. When it cannot tell, it says so: those uses are counted apart from the certain ones and marked `?` where they are listed. It does not run a compiler, so code that decides at run time what to call will show up as possible uses, or not at all.
 
 Known gaps: in Python, calls made through a parameter whose default is a function (`def dump(value, escape=escape)`) are not listed; the answer then names the parameter next to `complete list`. In Rust, items pulled in with `include!` are not linked to their callers. `impact` does not follow a second name given by an assignment (`D = Distance`); `find` does.
 
-For Python, JavaScript and TypeScript, `complete list` means that occurrences of the name in indexed code were accounted for. Runtime dispatch and skipped files still require judgment. mapout never says this for the other languages. `impact` says it under the same conditions, about direct uses only, and adds `outside tests` when tests use the symbol too, as those are listed by test case.
+For Python, JavaScript and TypeScript, `complete list` means that occurrences of the name in indexed code were accounted for. Runtime dispatch and skipped files still require judgment. Mapout never says this for the other languages. `impact` says it under the same conditions, about direct uses only, and adds `outside tests` when tests use the symbol too, as those are listed by test case.
 
 ## Your files and secrets
 
 - The global installer writes one executable and user-level MCP settings. Queries store project-specific data in the Git-ignored `.mapout/` directory. Project-only setup writes the files listed by `init`.
-- Key files are never read. From `.env` files only the names are read, never the values.
+- Mapout excludes [recognized credential files](src/secrets.rs) such as `.pem` and `.key` files from indexing. The `surface` command reads eligible `.env` files locally to extract variable names. It does not index those files or include their values in the report.
 - Passwords, tokens and keys that it recognises in code are replaced with `[redacted]` before anything is saved or printed. This is a heuristic. It goes by known token shapes and by names such as `password` or `api_key` next to a value, including fallbacks like `os.environ.get("K") or "..."`.
 - It misses secrets that nothing nearby names. Examples are positional arguments (`connect("host", "admin", "...")`), values passed to a function (`set_password("...")`), neutral variable names and prose in comments. Do not rely on it to clean a repository. Keep secrets out of code.
 - Ignore rules are followed. If the `.gitignore` or `.ignore` file of a folder is over 1 MB, unreadable or too costly to apply together with the others, that folder is left out and answers say so.
@@ -500,4 +506,4 @@ cargo fmt --check
 
 ## Licence
 
-MIT
+[MIT](LICENSE)
