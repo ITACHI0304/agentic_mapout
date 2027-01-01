@@ -25,6 +25,7 @@ cp "../$program" ".mapout/bin/$program"
 ".mapout/bin/$program" init
 test -s .codex/config.toml
 test -s .mcp.json
+grep -F -- "context --local" AGENTS.md
 grep -F -- "--brake 3000" AGENTS.md
 cmp "../$program" ".mapout/bin/$program"
 ".mapout/bin/$program" find --pack --session smoke --brake 50 release_check | grep -F 'return 42'
@@ -39,12 +40,39 @@ cd "$work"
 mkdir -p "user home/.codex" "next project/.git"
 export HOME="$work/user home"
 unset CODEX_HOME CLAUDE_CONFIG_DIR CLAUDE_PROJECT_DIR
-if [ -n "${EXE:-}" ]; then export USERPROFILE="$(cygpath -w "$HOME")"; fi
-"./$program" init --global
-"./$program" doctor | grep 'registered.*Codex'
+unset MAPOUT_NO_INIT
+shared="$HOME/.local/bin/$program"
+# Install the exact release archive and sidecar, with no network or changes
+# to the runner's actual user configuration.
+cp "$here/dist/mapout-$TARGET.tar.gz"{,.sha256} "$work/"
+if [ -n "${EXE:-}" ]; then
+    export USERPROFILE="$(cygpath -w "$HOME")"
+    cp "$here/install.ps1" .
+    powershell -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$work/install.ps1")" -Offline
+elif [[ "$TARGET" = x86_64-apple-darwin && $(uname -m) = arm64 ]]; then
+    # The installer deliberately chooses ARM on Apple silicon, even under Rosetta.
+    mkdir -p "$HOME/.local/bin"
+    cp "$program" "$shared"
+    "$shared" init --global
+else
+    cp "$here/install.sh" .
+    sh ./install.sh --offline
+fi
+cmp "$program" "$shared"
+"$shared" doctor | grep 'registered.*Codex'
 cd "next project"
-echo 'def another(): return 17' > sample.py
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"another","pack":true}}}' | "../$program" mcp --auto | grep 'return 17'
+printf 'def another(): return 17\nmarker = 23\n' >sample.py
+"$shared" context --local another | grep 'return 17'
+printf '%s\n' \
+    '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find","arguments":{"name":"another","mode":"local","session":"edit"}}}' \
+    '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find","arguments":{"name":"sample.py:1-2","session":"edit"}}}' \
+    | "$shared" mcp --auto > "$work/replies"
+grep -q 'local for edits' "$work/replies"
+grep -q 'return 17' "$work/replies"
+grep -q 'marker = 23' "$work/replies"
+grep -q '2 lines already shown' "$work/replies"
 test ! -e .mcp.json
+test ! -e AGENTS.md
 test ! -e .mapout/bin
-"../$program" remove --global
+"$shared" remove --global

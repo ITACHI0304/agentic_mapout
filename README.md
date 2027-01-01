@@ -6,9 +6,9 @@ Mapout builds a local code map for you and your coding agent. Find definitions, 
 
 ## One-time setup
 
-> This page describes the current `main` source. The installers download the latest release, 0.1.4, which does not yet include `context` or its `--local` mode, `find --hybrid`, shared report history or the newest `impact` answers. [Build from source](#offline-installation) to use them now.
+**Install once per user.** Run one command from any folder. Mapout installs a shared native executable and registers an MCP server with detected agents. Open another project and the same executable serves it. No per-project install, GitHub login, npm, `gh` or Rust toolchain is required.
 
-**Install once per user.** Run one command from any folder. Mapout 0.1.4 installs a shared executable and adds an MCP server to detected agents. Open another project and the same executable serves it. No per-project install, `init`, GitHub login, npm, `gh` or Rust toolchain is required.
+**New in [v0.1.5](https://github.com/ITACHI0304/agentic_mapout/releases/tag/v0.1.5)** · Read several definitions and nearby lines with [local edit mode](#make-an-edit-in-one-read), search by task with `context`, and check uncertain links with `find --hybrid`. Session history now spans multiple tools. To upgrade from 0.1.4, close running Mapout servers, repeat the install command and restart your agent.
 
 The installer changes your [user-level agent settings](#what-the-agent-sees). Choose [terminal only](#terminal-only) or [project only](#project-only) if you prefer a narrower setup.
 
@@ -36,9 +36,11 @@ Restart any open agent after installing. Open a trusted project and approve the 
 
 > Find the entry points, trace one request and show the tests that cover it.
 
-The client starts Mapout automatically when it loads the server. The agent decides which tools to call, and you usually do not need to name Mapout.
+**Will my agent use local mode automatically?** The installer registers Mapout once. When the client loads the server, the MCP `find` tool advertises `mode: "local"` for edits. The agent chooses when to use it. Ordinary `find` still returns definitions and callers. You can check the tool activity for `"mode":"local"` or ask explicitly.
 
-We checked this on macOS with a released 0.1.4 install: Claude Code 2.1, Codex CLI 0.180 and Antigravity CLI 1.6 were each asked one plain question about callers in a Python project and one about a change in a Rust project. Codex and Antigravity called Mapout in all of them. Claude Code called it for the Rust question and fell back to grep for the Python one. With the reworded tool descriptions in the unreleased source, all six runs called it. This is one run of each, not a benchmark. Claude Code ran headless with the Mapout tools pre-approved; an interactive session may ask you first. To verify the integration, ask it to use Mapout explicitly and check the tool activity. The first query builds a local index. Later queries check the working tree for changes.
+> Use Mapout’s local mode to read the functions you plan to edit together. Reuse one session for missing lines and check callers before changing a public API.
+
+The first query builds a local index. Later queries check the working tree for changes. The [agent benchmarks](#local-edits-across-eight-languages) explicitly requested local mode, so they measure its use after selection.
 
 **Optional terminal check** · Run either command for your system. The first checks agent registration. Run the second inside any project.
 
@@ -191,7 +193,7 @@ Each project stores its own index and read history under `.mapout/`. Source retu
 
 Mapout does not switch between itself and grep, and it cannot see or limit what grep prints. It tells agents to try `find` and `impact` before grep, and the agent chooses each time. The [token brake](#token-brake) caps Mapout's own output only. Use text search for literal strings, documentation and unindexed files.
 
-### Make an edit in one read on main
+### Make an edit in one read
 
 When you know which symbols to change, ask for them together. In a project with a `Store` class, for example, start with this CLI command.
 
@@ -211,7 +213,7 @@ Local mode returns the requested definitions first. It skips the repository-wide
 - Read an uncovered source range only when needed, for example `mapout find --session store-42 src/store.py:80-100`.
 - If you need callers, use ordinary `find` or `impact`. For a task description instead of symbol names, omit `--local`.
 
-### Start with a task on main
+### Start with a task
 
 When you know the behavior but still need to locate the code, describe it in one line. Then check uncertain links and read the missing ranges with the same task ID. Substitute the names and paths returned by your project.
 
@@ -244,7 +246,7 @@ Two ideas from Blood informed the Rust design. Incremental reuse keeps file-loca
 |---|---|---|
 | Explore an unfamiliar repository | `map` with `{"budget":400}` | Outline the relevant file with `map` and a `path` |
 | Locate an implementation | `find` with `{"name":"Store.get","nav":true}` | Add `lines` with a regex to inspect just the relevant lines |
-| Edit known symbols on main | `find` with `{"mode":"local","name":"Store.get Store.save","session":"store-42","brake":3000}` | Read missing ranges with the same session ID |
+| Edit known symbols | `find` with `{"mode":"local","name":"Store.get Store.save","session":"store-42","brake":3000}` | Read missing ranges with the same session ID |
 | Edit with caller examples | `find` with `{"name":"Store.get Store.save","pack":true,"session":"store-42","brake":3000}` | Review the call and test hints |
 | Assess a change | `impact` with `{"name":"Store.get"}` (up to four symbols of that name are each answered if they fit) | After editing, call `impact` with `{}` in Git and run the relevant tests |
 | Discover application boundaries | `surface` with `{}` | Inspect the handler by name with `find` |
@@ -445,7 +447,7 @@ The agents used symbol batches. A separate final-build replay located all eight 
 
 [Per-language results and limitations](bench/RESULTS.md#task-context) · [Agent measurements](bench/agent/context-agents.csv) · [Local replay](bench/agent/context-replay.csv)
 
-### Unreleased source (commit 905ce15), one run
+### Earlier development build (commit 905ce15), one run
 
 Three coding tasks on Django, Hono and LevelDB with Astra 6.3 medium. All nine edits passed the hidden checks. **One run per task and tool cannot rank them**, and the winner changed from project to project.
 
