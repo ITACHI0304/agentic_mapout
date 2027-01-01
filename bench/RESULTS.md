@@ -2,6 +2,38 @@
 
 Measured on 27–30 December 2026 with Mapout 0.1.0 and 0.1.1 and CodeGraph 1.6.7 on an Apple silicon Mac. [accuracy.py](accuracy.py) and [cost.py](cost.py) produced the tables, except where noted.
 
+## Local edit batches
+
+Two fresh rounds with Astra 6.3 medium on Apple silicon, 1 January 2027. Each project had three clean worktrees per round. Agents ran in ephemeral Codex CLI 0.180.0 sessions with no memories, web access, or subagents. Up to six sessions ran concurrently. Each tool received the same task and the same request to aim for one targeted read, one patch and one validation call. Shell checks were available to every agent. Only Mapout received the local-mode usage hint. Each cell below gives input plus output tokens, **round 1 / round 2**, including cached input.
+
+| Language · project | Mapout | CodeGraph 1.6.7 | Grep or rg |
+|---|---:|---:|---:|
+| Rust · ripgrep | 51,145 / 51,859 | 52,079 / 64,262 | 51,451 / 54,005 |
+| C++ · rocksdb | 59,862 / 70,174 | 104,895 / 61,846 | 55,487 / 57,687 |
+| Python · cpython | 84,669 / 59,172 | 56,834 / 73,872 | 90,032 / 73,609 |
+| TypeScript · vscode | 69,878 / 74,293 | 109,745 / 106,769 | 72,659 / 89,982 |
+| JavaScript · react | 72,719 / 59,546 | 73,943 / 62,400 | 61,827 / 62,087 |
+| C · redis | 65,575 / 51,377 | 77,054 / 64,296 | 63,813 / 49,847 |
+| Go · go | 67,139 / 54,227 | 69,703 / 70,017 | 77,527 / 77,991 |
+| Java · lucene | 50,881 / 51,895 | 51,020 / 50,763 | 50,786 / 50,933 |
+
+[Session data](agent/local-agents.csv) includes model usage, elapsed seconds, tool calls, shell output and focused test grades. Calls count model tool invocations. One invocation may run several shell commands. The three extra columns count completed shell executions containing a local batch, executions containing a follow-up Mapout read and executions with nonzero status. A failing shell command need not mean a failed edit. Timing includes model latency and contention. CodeGraph started indexed. Mapout's build fingerprint triggered an index rebuild for the first Rust and C++ sessions in round 1. The other 14 Mapout worktrees were warmed with the trial binary before the sessions. Six earlier attempts hit the usage limit without a completed turn. We discarded those worktrees and restarted all six on clean copies.
+
+The [previous task-context run](#task-context) used a different prompt and one trial per project. The difference in agent calls between studies cannot be attributed solely to the binary. Within this study both rounds used the same fixed build. Subsequent changes restricted secondary hints, shortened unresolved-name diagnostics and added C++ field lines. Replaying all 16 initial Mapout queries on the final build preserved the definition blocks delivered to the agents. Supplemental context can change, so these session totals describe the trial build.
+
+### Local lookup speed
+
+To isolate the query cost, we compared ordinary `context` with `context --local` on the final binary, alternating order for four measured runs after warming both modes. Both used the same index. Across the eight pinned batches, the sum of the per-project medians fell from **1,410.7 ms to 1,254.8 ms** (11.1%). CPython accounted for most of the change. The total response size for one pass fell from 32,995 to 32,540 bytes. Some individual responses grew because they included nearby lines. The replay checks identical definition headers, delivered source and abbreviated test outlines. Local mode intentionally omits repository-wide caller examples. Use ordinary `find` or `impact` for reference coverage.
+
+[Native measurements](agent/local-native.csv) include process peak RSS in bytes. To reproduce on clean pinned checkouts named by project, run the following from the repository root.
+
+```sh
+cargo build --release --locked
+python3.13 bench/agent/local_replay.py "$REPOS" target/release/mapout
+```
+
+For the agent experiment, follow the [native setup](#native-cli-across-eight-languages) and use `coding.py --local --project P` on each checkout group. Save separate logs for each project and round. Run `grade_multilang.py "$ROOT" --local --rounds 2 --projects ripgrep rocksdb cpython vscode react redis go lucene`. The independent checks cover the requested behavior and patch hygiene. We did not run full upstream suites.
+
 ## Task context
 
 One fresh round on 31 December 2026 with native Mapout, CodeGraph 1.6.7 and grep or rg. Each cell gives **total model tokens / elapsed seconds**. The 24 Astra 6.3 medium sessions all invoked their assigned tool and passed the independent checks. These checks cover the requested changes, not the complete upstream suites.

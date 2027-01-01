@@ -82,8 +82,11 @@ def main():
     )
     p.add_argument("--project", choices={**TASKS, **EXTRA, **multilang.TASKS})
     p.add_argument("--context", action="store_true")
+    p.add_argument("--local", action="store_true")
     p.add_argument("--brake", action="store_true")
     a = p.parse_args()
+    if a.local and (not a.project or a.context or a.brake or a.shared_session):
+        p.error("--local requires --project and a separate workflow")
     if a.context and (not a.project or a.brake or a.shared_session):
         p.error("--context requires --project and a separate workflow")
     if a.brake and a.shared_session:
@@ -140,6 +143,12 @@ def main():
         HINT["mapout"] = (
             "Use preindexed mapout context --session edit --brake 3000 NAME... once for existing target symbols. "
             "Read gaps with mapout find --session edit path:LO-HI. For uncertain links use find --hybrid."
+        )
+    if a.local:
+        HINT["mapout"] = (
+            "First read: mapout context --local --session task NAME... once for existing symbols, "
+            "with focused shell checks for tests/docs in that same call. Includes surrounding lines. "
+            "Use mapout find --session task path:LO-HI only for essential gaps."
         )
     if a.full_graph:
         HINT["mapout"] = (
@@ -236,6 +245,11 @@ def main():
             + (
                 "Run rustfmt --edition 2024 --config skip_children=true on changed Rust sources before validation. "
                 if a.rust_only or a.project == "ripgrep"
+                else ""
+            )
+            + (
+                "Aim for one targeted read, one patch and one validation call. Avoid whole files. Preserve correctness. "
+                if a.local
                 else ""
             )
             + HINT[arm],

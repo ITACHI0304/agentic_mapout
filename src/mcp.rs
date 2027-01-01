@@ -26,7 +26,7 @@ const SPECS: [Spec; 4] = [
     },
     Spec {
         name: "find",
-        description: "Class.method path:line (spaces) body guesses. mode context for tasks, hybrid for uncertain links. pack + session + brake 3000. Grep docs.",
+        description: "Class.method path:line (spaces) body guesses. mode local for edits, context for tasks, hybrid for links. pack + session + brake 3000. Grep docs.",
         fields: &[
             ("name", "string"),
             ("mode", "string"),

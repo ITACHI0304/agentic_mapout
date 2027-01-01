@@ -180,7 +180,7 @@ pub(super) fn find(
                     names,
                     None,
                     limit,
-                    true,
+                    crate::edit::Mode::Pack,
                     Some((session, &mut next)),
                 )?;
                 Ok((page, next))

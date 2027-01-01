@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Debug)]
 pub enum Request<'a> {
     Context(&'a str),
+    Local(&'a str),
     Hybrid(&'a str),
     Map(Option<&'a str>),
     Impact(&'a [String], Option<&'a str>),
@@ -38,7 +39,7 @@ impl Engine {
                 Request::Impact([], base) => e.impact(None, base, limit)?,
                 Request::Impact(names, _) => e.impact_all(names, limit)?,
                 Request::Surface => e.surface(limit)?,
-                Request::Context(q) | Request::Hybrid(q) => {
+                Request::Local(q) | Request::Context(q) | Request::Hybrid(q) => {
                     return e.settled(|e| {
                         let mut next = prior.clone();
                         let q = q.trim();
@@ -46,7 +47,16 @@ impl Engine {
                             bail!("expected a single line of 1 to 4096 bytes")
                         }
                         let history = session.map(|s| (s, &mut next));
-                        let page = if matches!(request, Request::Hybrid(_)) {
+                        let page = if matches!(request, Request::Local(_)) {
+                            edit::find_edit(
+                                e,
+                                &[q.to_owned()],
+                                None,
+                                limit,
+                                edit::Mode::Local,
+                                history,
+                            )?
+                        } else if matches!(request, Request::Hybrid(_)) {
                             hybrid(e, q, limit, history)?
                         } else {
                             context(e, q, limit, history)?
@@ -309,7 +319,7 @@ fn context(e: &Engine, q: &str, limit: usize, history: History<'_>) -> Result<Pa
         // A batch for an edit often includes the name about to be added.
         // Preserve all existing targets and flag the unresolved names.
         if known == names.len() || (known > 0 && (q.contains(',') || known * 2 > names.len())) {
-            return edit::find_edit(e, &names, None, limit, true, history);
+            return edit::find_edit(e, &names, None, limit, edit::Mode::Pack, history);
         }
     }
     let targets = select(e, q, limit);
@@ -326,7 +336,14 @@ fn context(e: &Engine, q: &str, limit: usize, history: History<'_>) -> Result<Pa
             .is_some_and(|s| compact_name(s) == normalized))
         && !g.defs_named(best, None).is_empty()
     {
-        let mut page = edit::find_edit(e, &[best.to_owned()], None, limit, true, history)?;
+        let mut page = edit::find_edit(
+            e,
+            &[best.to_owned()],
+            None,
+            limit,
+            edit::Mode::Pack,
+            history,
+        )?;
         page.note("ranked name".into());
         return Ok(page);
     }
@@ -334,7 +351,7 @@ fn context(e: &Engine, q: &str, limit: usize, history: History<'_>) -> Result<Pa
         .iter()
         .map(|&id| format!("{}:{}", g.file(id.file).path, g.def(id).line))
         .collect::<Vec<_>>();
-    let mut page = edit::find_edit(e, &locations, None, limit, true, history)?;
+    let mut page = edit::find_edit(e, &locations, None, limit, edit::Mode::Pack, history)?;
     let hints = effects(e, &targets);
     if !hints.is_empty() {
         page.note(format!("? effects {hints:?}"));

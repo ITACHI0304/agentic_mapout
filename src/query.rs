@@ -78,7 +78,7 @@ pub(crate) fn resolve(engine: &Engine, query: &str, diagnostics: bool) -> Result
         if diagnostics {
             bail!(unknown(engine, query));
         }
-        bail!("unresolved symbol");
+        bail!("no symbol named `{query}`");
     }
     Ok(Lookup::Symbols(found))
 }

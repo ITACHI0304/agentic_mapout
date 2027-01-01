@@ -187,13 +187,13 @@ impl Engine {
         needle: Option<&str>,
         limit: usize,
     ) -> Result<String> {
-        self.settled(|engine| edit::find_edit(engine, names, needle, limit, false, None))
+        self.settled(|engine| edit::find_edit(engine, names, needle, limit, edit::Mode::Edit, None))
             .map(render::Page::finish)
     }
 
     /// Source with a bounded sample of imports and test context.
     pub fn find_pack(&mut self, names: &[String], limit: usize) -> Result<String> {
-        self.settled(|engine| edit::find_edit(engine, names, None, limit, true, None))
+        self.settled(|engine| edit::find_edit(engine, names, None, limit, edit::Mode::Pack, None))
             .map(render::Page::finish)
     }
 
@@ -324,8 +324,9 @@ impl Engine {
                     let name = text("name").unwrap_or_default();
                     let (request, default) = match mode {
                         "context" => (Request::Context(name), PACK_LIMIT),
+                        "local" => (Request::Local(name), PACK_LIMIT),
                         "hybrid" => (Request::Hybrid(name), 1000),
-                        _ => bail!("mode must be context or hybrid"),
+                        _ => bail!("mode must be context, local or hybrid"),
                     };
                     return self.query(
                         request,

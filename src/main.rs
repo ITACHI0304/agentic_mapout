@@ -48,6 +48,9 @@ enum Command {
     Context {
         #[arg(required = true)]
         query: Vec<String>,
+        /// Batch known symbols with nearby lines, skipping caller search.
+        #[arg(long)]
+        local: bool,
         #[command(flatten)]
         task: Session,
         #[command(flatten)]
@@ -213,12 +216,24 @@ fn run(cli: Cli) -> Result<String> {
             limit.limit.unwrap_or(mapout::MAP_LIMIT),
             task.brake,
         ),
-        Command::Context { query, limit, task } => engine.query(
-            Request::Context(&query.join(" ")),
-            task.session.as_deref(),
-            limit.limit.unwrap_or(mapout::PACK_LIMIT),
-            task.brake,
-        ),
+        Command::Context {
+            query,
+            limit,
+            task,
+            local,
+        } => {
+            let q = query.join(" ");
+            engine.query(
+                if local {
+                    Request::Local(&q)
+                } else {
+                    Request::Context(&q)
+                },
+                task.session.as_deref(),
+                limit.limit.unwrap_or(mapout::PACK_LIMIT),
+                task.brake,
+            )
+        }
         Command::Find {
             names,
             hybrid: true,

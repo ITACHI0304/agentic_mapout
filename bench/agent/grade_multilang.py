@@ -74,7 +74,7 @@ def grade(root, task, tmp):
         raise ValueError(task)
 
 
-def audit(base, n, task):
+def audit(base, n, task, *, local=False):
     logs = base / "logs"
     key = f"{n}-{task}"
     pending = set(TOOLS)
@@ -99,12 +99,29 @@ def audit(base, n, task):
                 int(row[k]) for k in ("tokens", "calls", "cached_input")
             ):
                 raise ValueError("usage mismatch")
-            invoked = any(
-                re.search(TOOLS[arm], event["item"]["command"])
+            items = [
+                event["item"]
                 for event in map(json.loads, raw.splitlines())
                 if event["type"] == "item.completed"
                 and event["item"]["type"] == "command_execution"
-            )
+            ]
+            invoked = any(re.search(TOOLS[arm], item["command"]) for item in items)
+            details = []
+            if local:
+                batches = sum(
+                    bool(
+                        re.search(
+                            r"\bmapout\s+context\s+[^;\n]*--local\b", item["command"]
+                        )
+                    )
+                    for item in items
+                )
+                gaps = sum(
+                    bool(re.search(r"\bmapout\s+(?:find|read)\b", item["command"]))
+                    for item in items
+                )
+                invoked &= (arm == "mapout") == bool(batches)
+                details = [batches, gaps, sum(item["exit_code"] != 0 for item in items)]
             with tempfile.TemporaryDirectory() as tmp:
                 try:
                     grade(root, task, Path(tmp))
@@ -123,6 +140,7 @@ def audit(base, n, task):
                 commands,
                 size,
                 repeated,
+                *details,
                 int(invoked),
                 result,
             ]
@@ -137,6 +155,11 @@ def main():
     rounds.add_argument("--round", type=int, choices=(1, 2, 3))
     rounds.add_argument("--rounds", type=int, choices=(1, 2, 3), default=3)
     p.add_argument("--projects", nargs="+", choices=TASKS)
+    p.add_argument(
+        "--local",
+        action="store_true",
+        help="Check local edit batches and count follow-up reads",
+    )
     a = p.parse_args()
     w = csv.writer(sys.stdout, lineterminator="\n")
     w.writerow(
@@ -151,6 +174,7 @@ def main():
             "commands",
             "output_bytes",
             "repeated_bytes",
+            *(["local_batches", "gap_commands", "failed_commands"] if a.local else []),
             "tool_detected",
             "grade",
         ]
@@ -158,7 +182,7 @@ def main():
     failed = False
     for n in [a.round] if a.round else range(1, a.rounds + 1):
         for t in a.projects or multilang.TASKS:
-            for row in audit(a.root.resolve(), n, t):
+            for row in audit(a.root.resolve(), n, t, local=a.local):
                 w.writerow(row)
                 sys.stdout.flush()
                 failed |= not row[-2] or row[-1] != "PASS"

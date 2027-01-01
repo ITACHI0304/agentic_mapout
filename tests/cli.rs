@@ -1720,3 +1720,191 @@ def listMoveOther(): return 50
         "{s}"
     );
 }
+
+#[test]
+fn local_edit_shares_only_delivered_anchors_and_keeps_uses_available() {
+    let p = project(
+        "=== src/api.py
+from os import getenv
+password = 'sensitive-value'
+def first():
+    return 21
+
+# keep this separator
+def second():
+    return 22
+marker = 23
+=== elsewhere.py
+from src.api import first
+answer = first()
+",
+    );
+    let args = [
+        "context",
+        "--local",
+        "--session",
+        "issue",
+        "first",
+        "second",
+    ];
+    let out = run(p.root(), &args);
+    let s = text(&out.stdout);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    for part in [
+        "return 21",
+        "return 22",
+        "keep this separator",
+        "marker = 23",
+        "from os import getenv",
+    ] {
+        assert_eq!(s.matches(part).count(), 1, "{s}");
+    }
+    assert!(
+        !s.contains("sensitive-value") && !s.contains("sample calls:"),
+        "{s}"
+    );
+    let next = run(p.root(), &["find", "--session", "issue", "src/api.py:1-9"]);
+    assert!(
+        text(&next.stdout).contains("9 lines already shown"),
+        "{}",
+        text(&next.stdout)
+    );
+    let regular = run(p.root(), &["find", "first"]);
+    assert!(text(&regular.stdout).contains("elsewhere.py"));
+    std::fs::write(
+        p.root().join("src/api.py"),
+        "def first(): return 31\ndef second(): return 32\nmarker = 33\n",
+    )
+    .unwrap();
+    assert!(text(&run(p.root(), &args).stdout).contains("marker = 33"));
+}
+
+#[test]
+fn local_edit_prioritizes_bodies_and_respects_the_shared_limit() {
+    let p = project(
+        "=== a.py
+before = 1
+def compute(): return 2
+after = 3
+",
+    );
+    let args = [
+        "context",
+        "--local",
+        "compute",
+        "--limit",
+        "80",
+        "--session",
+        "bound",
+        "--brake",
+        "1000",
+    ];
+    let out = run(p.root(), &args);
+    let s = text(&out.stdout);
+    assert!(s.contains("return 2") && !s.contains("after = 3"), "{s}");
+    assert!(mapout::render::tokens(&s) <= 80);
+    let mut cmd = mapout(p.root());
+    cmd.arg("mcp");
+    let replies = session(
+        cmd,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"find","arguments":{"name":"a.py:1-3","session":"bound"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"find","arguments":{"mode":"local","name":"compute","session":"other"}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"find","arguments":{"mode":"local","name":"compute","session":"other"}}}"#,
+        ],
+    );
+    let gaps = replies[0].to_string();
+    assert!(
+        gaps.contains("before = 1") && gaps.contains("after = 3") && !gaps.contains("return 2"),
+        "{gaps}"
+    );
+    assert!(replies[1].to_string().contains("after = 3"));
+    assert!(replies[2].to_string().contains("already shown"));
+}
+
+#[test]
+fn local_edit_keeps_other_definitions_without_unrelated_imports() {
+    let p = project(
+        "=== a.py
+import time
+def shared(): return 11
+def unique(): return 12
+
+# Details of the unrelated function
+def unrelated(): return 13
+=== b.py
+import unrelated_module
+def shared(): return 21
+",
+    );
+    let out = run(p.root(), &["context", "--local", "shared", "unique"]);
+    let s = text(&out.stdout);
+    for want in ["return 11", "return 12", "return 21", "import time"] {
+        assert!(s.contains(want), "{s}");
+    }
+    assert!(
+        !s.contains("import unrelated_module") && !s.contains("return 13"),
+        "{s}"
+    );
+}
+
+#[test]
+fn local_edit_marks_proposed_names_and_excludes_adjacent_functions() {
+    let p = project(
+        "=== service.py
+def save(): return 41
+def unrelated(): return 99
+",
+    );
+    let out = run(p.root(), &["context", "--local", "save", "saveBatch"]);
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("return 41")
+            && s.contains("saveBatch")
+            && s.contains("unresolved")
+            && !s.contains("return 99"),
+        "{s}"
+    );
+}
+
+#[test]
+fn local_cpp_methods_get_only_their_own_fields() {
+    let p = project(
+        "=== sample.cpp
+class Buffer {
+public:
+    int len() const { return count_; }
+    void reset() { count_ = 0; }
+    void reserve(int n);
+private:
+    int count_;
+    char *data_;
+};
+class Unrelated {
+    int secret_field_;
+};
+",
+    );
+    let out = run(
+        p.root(),
+        &[
+            "context",
+            "--local",
+            "--session",
+            "change",
+            "Buffer.len",
+            "Buffer.reset",
+        ],
+    );
+    let s = text(&out.stdout);
+    assert!(
+        s.contains("int count_;") && s.contains("char *data_;") && !s.contains("secret_field_"),
+        "{s}"
+    );
+    let gap = run(p.root(), &["find", "--session", "change", "sample.cpp:7-8"]);
+    assert!(
+        text(&gap.stdout).contains("2 lines already shown"),
+        "{}",
+        text(&gap.stdout)
+    );
+}

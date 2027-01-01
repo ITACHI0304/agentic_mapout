@@ -6,7 +6,7 @@ use crate::find::{lines_of, split_names};
 use crate::graph::{Confidence, DefId, Edge};
 use crate::impact::is_test;
 use crate::links;
-use crate::query::{Lookup, look_up};
+use crate::query::{self, Lookup};
 use crate::render::{Page, by_file, count, distance, emit, order, shown, title};
 use anyhow::{Result, bail};
 use rustc_hash::FxHashSet;
@@ -23,14 +23,22 @@ struct Span {
     priority: usize,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Mode {
+    Edit,
+    Pack,
+    Local,
+}
+
 pub(crate) fn find_edit(
     engine: &Engine,
     names: &[String],
     needle: Option<&str>,
     limit: usize,
-    pack: bool,
+    mode: Mode,
     mut history: Option<(&str, &mut crate::session::Seen)>,
 ) -> Result<Page> {
+    let pack = mode != Mode::Edit;
     if needle.is_some_and(|s| s.trim().is_empty() || s.contains(['\n', '\r'])) {
         bail!("--match needs non-empty single-line text");
     }
@@ -45,7 +53,9 @@ pub(crate) fn find_edit(
     let compact = pack && names.iter().all(|n| !n.contains([':', '.']));
     let skipped = names.len().saturating_sub(BLOCKS);
     for name in names.into_iter().take(BLOCKS) {
-        let symbols = match look_up(engine, &name) {
+        // A proposed name need not exist yet. Local edit batches must not
+        // pay for typo suggestions and a scan of unindexed files per miss.
+        let symbols = match query::resolve(engine, &name, mode != Mode::Local) {
             Ok(Lookup::Symbols(symbols)) => symbols,
             Ok(Lookup::Inside(symbol)) => vec![symbol],
             Ok(Lookup::File(path)) => {
@@ -283,14 +293,35 @@ pub(crate) fn find_edit(
     if left > 0 {
         page.note(format!("{} omitted", count(left, "source block")));
     }
-    if history.as_ref().is_some_and(|(_, prior)| prior.braked()) {
+    let hints = history.as_ref().is_some_and(|(_, prior)| prior.braked());
+    if hints {
         page.begin_hints();
     }
     if pack && !partial && left == 0 {
+        if mode == Mode::Local {
+            prefer_related_hints(engine, &mut merged);
+        }
         test_anchors(engine, &merged, &mut page);
         cargo_hints(engine, &merged, &mut page);
+        if mode == Mode::Local {
+            // Never suppress real source via a hint fingerprint. Versioned
+            // range keys govern the additional lines just like definitions.
+            if let Some((_, prior)) = history.as_mut() {
+                prior.filter_hints(&mut page);
+            }
+            neighbors(
+                engine,
+                &mut merged,
+                &mut page,
+                &mut history,
+                last_source.as_ref(),
+            );
+            if hints {
+                page.begin_hints();
+            }
+        }
     }
-    if left == 0 && !partial && broad && pack {
+    if left == 0 && !partial && (broad && pack || mode == Mode::Local) {
         supporting_lines(engine, &merged, &[], &mut page, last_source);
     } else if left == 0 && !partial && seen.len() <= CONTEXT && page.room() >= 64 {
         examples(engine, &merged, &seen, needle, &mut page, pack, last_source);
@@ -310,6 +341,171 @@ pub(crate) fn find_edit(
         page.note(format!("{} unresolved: {}", problems.len(), problems[0]));
     }
     Ok(page)
+}
+
+/// All matching bodies have already been delivered. When one file
+/// contains several requested names, avoid spending the remaining hint
+/// budget on files that match just one of those same names.
+fn prefer_related_hints(engine: &Engine, spans: &mut Vec<Span>) {
+    let g = engine.graph();
+    let mut by_file = rustc_hash::FxHashMap::<_, FxHashSet<_>>::default();
+    for span in spans.iter() {
+        by_file
+            .entry(span.id.file)
+            .or_default()
+            .insert(g.name(span.id));
+    }
+    let together: FxHashSet<_> = by_file
+        .values()
+        .filter(|set| set.len() > 1)
+        .flatten()
+        .copied()
+        .collect();
+    spans.retain(|span| by_file[&span.id.file].len() > 1 || !together.contains(g.name(span.id)));
+}
+
+/// Sorted, non-overlapping intervals for a single forward scan of the file.
+fn anchor_ranges(engine: &Engine, local: &[&Span], end: u32) -> Vec<(u32, u32)> {
+    let facts = engine.graph().file(local[0].id.file);
+    let mut ranges = Vec::new();
+    if local[0].first <= 10 {
+        ranges.push((1, local[0].first.saturating_sub(1)));
+    }
+    for pair in local.windows(2) {
+        if pair[1].first.saturating_sub(pair[0].last) <= 7 {
+            ranges.push((pair[0].last + 1, pair[1].first - 1));
+        }
+    }
+
+    // Leave the next declaration and its doc comment to its owner.
+    // Keep module exports, closing delimiters and nearby patch anchors.
+    let next_def = facts
+        .defs
+        .iter()
+        .filter(|d| {
+            d.start_line > end
+                && (d.start_line > end + 1 || d.kind.is_callable() || d.kind.is_type())
+        })
+        .map(|d| d.start_line)
+        .min();
+    ranges.push((end + 1, next_def.map_or(end + 4, |n| (n - 1).min(end + 4))));
+    // Inline C++ methods often need the enclosing class layout to
+    // edit safely. Include short fields from that owner only, never
+    // unrelated classes or an already selected source span.
+
+    if facts.lang == Lang::Cpp {
+        let owners: FxHashSet<_> = local
+            .iter()
+            .filter_map(|s| {
+                let d = engine.graph().def(s.id);
+                d.parent.filter(|_| d.kind.is_callable())
+            })
+            .collect();
+        if !owners.is_empty() {
+            for d in facts
+                .defs
+                .iter()
+                .filter(|d| {
+                    d.kind == crate::facts::Kind::Field
+                        && d.parent.is_some_and(|p| owners.contains(&p))
+                        && d.start_line == d.end_line
+                        && !local
+                            .iter()
+                            .any(|s| (s.first..=s.last).contains(&d.start_line))
+                })
+                .take(8)
+            {
+                if !ranges
+                    .iter()
+                    .any(|&(lo, hi)| (lo..=hi).contains(&d.start_line))
+                {
+                    ranges.push((d.start_line, d.end_line));
+                }
+            }
+            ranges.sort_unstable();
+        }
+    }
+    ranges.retain(|(a, b)| a <= b);
+    ranges
+}
+
+/// Spend spare room on patch anchors only after every requested body fit.
+/// These are real source lines, so later ranges can subtract them too.
+fn neighbors(
+    engine: &Engine,
+    spans: &mut Vec<Span>,
+    page: &mut Page,
+    history: &mut Option<(&str, &mut crate::session::Seen)>,
+    last: Option<&(u32, String)>,
+) {
+    let mut extra = Vec::new();
+    let mut budget = page.room().saturating_sub(420).min(700);
+    let mut files = FxHashSet::default();
+    for span in spans.iter().filter(|s| files.insert(s.id.file)).take(4) {
+        if budget < 40 {
+            break;
+        }
+        let file = span.id.file;
+        let raw;
+        let safe = if let Some((_, text)) = last.filter(|(id, _)| *id == file) {
+            std::borrow::Cow::Borrowed(text.as_str())
+        } else if let Some(text) = engine.current(file) {
+            raw = text;
+            crate::secrets::redact(&raw)
+        } else {
+            continue;
+        };
+        let path = shown(&engine.graph().file(file).path);
+        let mut local: Vec<_> = spans.iter().filter(|s| s.id.file == file).collect();
+        local.sort_by_key(|s| s.first);
+        let end = local.last().unwrap().last;
+        let ranges = anchor_ranges(engine, &local, end);
+        let mut lines = safe.lines().enumerate().peekable();
+        for (a, b) in ranges {
+            let gaps = match history.as_ref() {
+                Some((id, h)) => h.missing(engine, id, file, (a, b)),
+                None => vec![(a, b)],
+            };
+            for (first, hi) in gaps {
+                while lines.peek().is_some_and(|(i, _)| *i + 1 < first as usize) {
+                    lines.next();
+                }
+                let block = lines
+                    .by_ref()
+                    .take((hi - first + 1) as usize)
+                    .map(|(_, s)| s)
+                    .collect::<Vec<_>>();
+                let mut block = block.as_slice();
+                if first > end
+                    && let Some(i) = block.iter().position(|s| {
+                        let s = s.trim_start();
+                        s.starts_with("//") || s.starts_with("/*")
+                    })
+                {
+                    block = &block[..i];
+                }
+                if block.iter().all(|s| s.trim().is_empty()) {
+                    continue;
+                }
+                let last = first + block.len() as u32 - 1;
+                let out = emit(&format!("near {path}:{first}-{last}\n{}", block.join("\n")));
+                let cost = crate::render::cost(&out) + 1;
+                if cost <= budget && page.line(&out) {
+                    budget -= cost;
+                    if let Some((id, h)) = history.as_mut() {
+                        h.record(engine, id, file, (first, last));
+                    }
+                    extra.push(Span {
+                        id: span.id,
+                        first,
+                        last,
+                        priority: span.priority,
+                    });
+                }
+            }
+        }
+    }
+    spans.extend(extra);
 }
 
 /// Keep every selected definition, even when its source overlaps a larger block.

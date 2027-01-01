@@ -6,7 +6,7 @@ Mapout builds a local code map for you and your coding agent. Find definitions, 
 
 ## One-time setup
 
-> This page describes the current `main` source. The installers download the latest release, 0.1.4, which does not yet include `context`, `find --hybrid`, shared report history or the newest `impact` answers. [Build from source](#offline-installation) to use them now.
+> This page describes the current `main` source. The installers download the latest release, 0.1.4, which does not yet include `context` or its `--local` mode, `find --hybrid`, shared report history or the newest `impact` answers. [Build from source](#offline-installation) to use them now.
 
 **Install once per user.** Run one command from any folder. Mapout 0.1.4 installs a shared executable and adds an MCP server to detected agents. Open another project and the same executable serves it. No per-project install, `init`, GitHub login, npm, `gh` or Rust toolchain is required.
 
@@ -191,6 +191,26 @@ Each project stores its own index and read history under `.mapout/`. Source retu
 
 Mapout does not switch between itself and grep, and it cannot see or limit what grep prints. It tells agents to try `find` and `impact` before grep, and the agent chooses each time. The [token brake](#token-brake) caps Mapout's own output only. Use text search for literal strings, documentation and unindexed files.
 
+### Make an edit in one read on main
+
+When you know which symbols to change, ask for them together. In a project with a `Store` class, for example, start with this CLI command.
+
+```sh
+mapout context --local --session store-42 --brake 3000 Store.get Store.save
+```
+
+Agents can make the same request with the MCP `find` tool.
+
+```json
+{"mode":"local","name":"Store.get Store.save","session":"store-42","brake":3000}
+```
+
+Local mode returns the requested definitions first. It skips the repository-wide caller search. When space remains it includes nearby lines for patching, sample imports and possible test locations. A `near` block counts as delivered source in the session. If the same name appears in many files, Mapout favors supporting hints from files containing several requested names. Check the paths and any omissions before editing.
+
+- Batch independent test and documentation checks in the same agent turn. For documentation, use grep or your editor.
+- Read an uncovered source range only when needed, for example `mapout find --session store-42 src/store.py:80-100`.
+- If you need callers, use ordinary `find` or `impact`. For a task description instead of symbol names, omit `--local`.
+
 ### Start with a task on main
 
 When you know the behavior but still need to locate the code, describe it in one line. Then check uncertain links and read the missing ranges with the same task ID. Substitute the names and paths returned by your project.
@@ -224,7 +244,8 @@ Two ideas from Blood informed the Rust design. Incremental reuse keeps file-loca
 |---|---|---|
 | Explore an unfamiliar repository | `map` with `{"budget":400}` | Outline the relevant file with `map` and a `path` |
 | Locate an implementation | `find` with `{"name":"Store.get","nav":true}` | Add `lines` with a regex to inspect just the relevant lines |
-| Make a multi-symbol edit | `find` with `{"name":"Store.get Store.save","pack":true,"session":"store-42","brake":3000}` | Read missing ranges with the same session ID |
+| Edit known symbols on main | `find` with `{"mode":"local","name":"Store.get Store.save","session":"store-42","brake":3000}` | Read missing ranges with the same session ID |
+| Edit with caller examples | `find` with `{"name":"Store.get Store.save","pack":true,"session":"store-42","brake":3000}` | Review the call and test hints |
 | Assess a change | `impact` with `{"name":"Store.get"}` (up to four symbols of that name are each answered if they fit) | After editing, call `impact` with `{}` in Git and run the relevant tests |
 | Discover application boundaries | `surface` with `{}` | Inspect the handler by name with `find` |
 
@@ -275,6 +296,7 @@ When fewer than 50 estimated tokens remain, the next read returns a short stop m
 
 | Command | Answer |
 |---|---|
+| `mapout context --local NAME...` | definitions and nearby source for edits, without searching for callers |
 | `mapout context "task"` | ranked source and supporting examples, or packed source for known names |
 | `mapout find --hybrid NAME` | resolved links and labeled candidate locations |
 | `mapout map [path]` | the files and symbols that matter most, or an outline of one file |
@@ -388,6 +410,24 @@ Median warm reference lookups on Apple silicon, measured on an earlier build and
 Mixed MCP used less peak RAM but took longer. For exact definitions, warm `find --nav` peaked at 18 MiB on CPython and 57 MiB on VS Code. [Native probes and 30-request memory samples](bench/RESULTS.md#native-process-measurements)
 
 ## Results
+
+### Local edits across eight languages
+
+Two fresh rounds of Astra 6.3 medium on ripgrep, RocksDB, CPython, VS Code, React, Redis, Go and Lucene. Each tool started with clean copies and the same coding task per project. All 48 edits passed the focused checks.
+
+| Workflow | Total tokens | Excluding cached input | Tool calls | Mean seconds per edit | Passed |
+|---|---:|---:|---:|---:|---:|
+| Mapout `context --local` | 994,411 | 158,676 | 58 | 61.8 | 16/16 |
+| CodeGraph 1.6.7 | 1,149,498 | 166,981 | 67 | 66.5 | 16/16 |
+| Grep or rg | 1,039,723 | 158,433 | 61 | 64.1 | 16/16 |
+
+**Mapout used 13.49% fewer total tokens than CodeGraph and 4.36% fewer than grep.** The lead over grep was 0.33% in round one and 8.45% in round two. Excluding cached input, grep used 243 fewer tokens overall. Mapout led both controls on Rust, TypeScript and Go in both rounds. Grep used fewer tokens than Mapout on C++, C and Java in both rounds.
+
+Each Mapout agent requested one local batch. Four of 16 sessions also used a follow-up Mapout read. The workflows allowed shell checks, and times include model latency. These results cover two runs of one task per language. The agent build was frozen before final hint refinements. Replaying the 16 initial queries on the final build preserved the delivered definition blocks.
+
+In a separate warm CLI replay, the sum of median lookup times across all eight batches fell **11.1%** with `--local` compared with ordinary `context`. Most of the speedup came from CPython. Use ordinary `find` or `impact` when you need callers.
+
+[Per-language results and methodology](bench/RESULTS.md#local-edit-batches) · [48 sessions](bench/agent/local-agents.csv) · [Native timings](bench/agent/local-native.csv)
 
 ### Task context on eight languages
 
